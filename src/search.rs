@@ -40,7 +40,7 @@ pub fn open(root: &Path, embed_url: Option<String>, rerank_url: Option<String>, 
     let config = Store::at(root).load_config()?;
     let url = if no_embed { None } else { embed_url.or(config.embed_url.clone()) };
     let embedder = url.map(|u| Embedder::new(&u, config.embed_model.as_deref().unwrap_or(DEFAULT_MODEL), &config.query_instruct).for_queries());
-    let reranker = rerank_url.or(config.rerank_url.clone()).map(|u| Reranker::new(&u, None));
+    let reranker = rerank_url.or(config.rerank_url.clone()).map(|u| Reranker::new(&u));
     KnowledgeServer::open(root, embedder, reranker)
 }
 

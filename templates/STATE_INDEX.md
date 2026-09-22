@@ -38,7 +38,7 @@
 - (none yet)
 
 ## K
-1. **kbkit** (the toolkit that maintains this record: init, lint, verify, hooks, board, sunset, doctor, migrate, registrar, ingest, search, serve, log, selftest; installed {{DATE}}) — §1; C, M
+1. **kbkit** (the toolkit that maintains this record: init, lint, verify, manifest, git, explain, hook, hooks, board, sunset, doctor, migrate, registrar, ingest, search, serve, log, selftest; installed {{DATE}}) — §1; C, M
 
 ## L
 - (none yet)

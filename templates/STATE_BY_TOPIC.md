@@ -9,7 +9,7 @@
 - (none yet). A control that reported green through an incident is filed here as **hollow**, by name.
 
 ## C. Decisions log ({{OWNER}})
-- {{DATE}}: record created with kbkit; rule documents hashed in `MANIFEST.json` (§1). Rule edits are recorded here with the new manifest hash and the reason.
+- (none yet)
 
 ## D. Launch readiness
 - (none yet)

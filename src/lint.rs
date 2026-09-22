@@ -131,6 +131,7 @@ fn check_secrets(text: &str, file: &str, report: &mut Report) {
 
 fn scan_targets(root: &Root) -> Vec<String> {
     let mut v: Vec<String> = tracked_files().iter().map(|s| s.to_string()).collect();
+    v.push(crate::paths::FILE_ATTENTION.to_string());
     if let Ok(rd) = fs::read_dir(root.path("archive")) {
         for e in rd.flatten() {
             if e.file_type().map(|t| t.is_file()).unwrap_or(false) {

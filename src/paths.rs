@@ -30,6 +30,7 @@ pub fn tracked_files() -> Vec<&'static str> {
     let mut v: Vec<&'static str> = STATE_FILES.to_vec();
     v.push(FILE_OTHER);
     v.push(FILE_MANIFEST);
+    v.push(FILE_ATTENTION);
     v.extend(RULE_FILES.iter().copied());
     v
 }
@@ -92,4 +93,12 @@ pub fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
     }
     std::fs::rename(&tmp, path).with_context(|| format!("replace {}", path.display()))?;
     Ok(())
+}
+
+pub fn fmt_utc(t: &chrono::DateTime<chrono::Utc>) -> String {
+    t.format("%Y-%m-%dT%H:%M:%SZ").to_string()
+}
+
+pub fn parse_utc(s: &str) -> Option<chrono::DateTime<chrono::Utc>> {
+    chrono::DateTime::parse_from_rfc3339(s).map(|t| t.with_timezone(&chrono::Utc)).ok()
 }

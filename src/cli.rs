@@ -188,6 +188,7 @@ pub enum BoardCmd {
     Inbox,
     Reply { session: String, id: String, #[arg(long)] text: String },
     Seen { session: String, id: String },
+    IdeaDone { index: usize },
 }
 
 #[derive(Subcommand)]
@@ -218,6 +219,7 @@ pub enum RegistrarCmd {
 pub enum LogCmd {
     Verify,
     Proof { seq: usize },
+    Check { seq: usize, size: usize, entry_hash: String, root: String, #[arg(required = true)] proof: Vec<String> },
 }
 
 fn status_cmd(root: &Root, session: &str, id: &str, status: &str, title: Option<&str>, note: Option<&str>) -> Result<i32> {
@@ -319,7 +321,8 @@ pub fn run(cli: Cli) -> Result<i32> {
                 Ok(0)
             }
             HookCmd::Stop => {
-                if let Some(out) = hooks::stop(&root)? {
+                let out = hooks::stop(&root);
+                if !out.is_empty() {
                     println!("{out}");
                 }
                 Ok(0)
@@ -336,8 +339,8 @@ pub fn run(cli: Cli) -> Result<i32> {
             HooksCmd::Install { harness, settings } => match harness.as_str() {
                 "claude-code" => {
                     let path = settings.or_else(hooks::default_claude_settings).ok_or_else(|| anyhow::anyhow!("no settings path; pass --settings"))?;
-                    let added = hooks::install_claude_code(&root, &path)?;
-                    println!("claude-code hooks in {}: added {}; read back and confirmed", path.display(), if added.is_empty() { "nothing (already present)".to_string() } else { added.join(", ") });
+                    let (added, replaced) = hooks::install_claude_code(&root, &path)?;
+                    println!("claude-code hooks in {}: added [{}] replaced [{}]; read back and confirmed", path.display(), added.join(", "), replaced.join(", "));
                     Ok(0)
                 }
                 "git" => {
@@ -345,7 +348,7 @@ pub fn run(cli: Cli) -> Result<i32> {
                     println!("UNVERIFIED for this harness: session-start injection, stop-time cadence check, compaction guard. Those need a harness with hooks; run them by hand with kb hook start|stop|compact.");
                     Ok(1)
                 }
-                other => bail!("unknown harness {other:?}; known: {}", hooks::HARNESSES.join(", ")),
+                other => bail!("unknown harness {other:?}; known: claude-code, git"),
             },
         },
         Cmd::Board { cmd } => {
@@ -395,7 +398,7 @@ pub fn run(cli: Cli) -> Result<i32> {
                 }
                 BoardCmd::Claim { session, paths, note, ttl_min } => {
                     let mut b = Board::open(&root.dir)?;
-                    let conflicts = b.claim(&session, &paths, &note, ttl_min);
+                    let conflicts = b.claim(&session, &paths, &note, ttl_min)?;
                     b.save()?;
                     for (other, other_note, overlap) in &conflicts {
                         println!("** WARNING: overlaps [{other}]{}: {}", if other_note.is_empty() { String::new() } else { format!(" ({other_note})") }, overlap.join(", "));
@@ -439,6 +442,13 @@ pub fn run(cli: Cli) -> Result<i32> {
                     let ok = b.reply(&session, &id, &text);
                     b.save()?;
                     println!("{}", if ok { format!("reply set on {session}/{id}") } else { format!("no thread {session}/{id}") });
+                    Ok(if ok { 0 } else { 1 })
+                }
+                BoardCmd::IdeaDone { index } => {
+                    let mut b = Board::open(&root.dir)?;
+                    let ok = b.idea_done(index);
+                    b.save()?;
+                    println!("{}", if ok { format!("idea #{index} marked handled") } else { format!("no idea #{index}") });
                     Ok(if ok { 0 } else { 1 })
                 }
                 BoardCmd::Seen { session, id } => {
@@ -515,12 +525,21 @@ pub fn run(cli: Cli) -> Result<i32> {
             }
         },
         Cmd::Log { cmd } => {
+            if let LogCmd::Check { seq, size, entry_hash, root: r, proof } = cmd {
+                let ok = MerkleLog::verify_inclusion(seq, size, &entry_hash, &proof, &r)?;
+                println!("{}", if ok { "inclusion proof VERIFIES" } else { "inclusion proof FAILS" });
+                return Ok(if ok { 0 } else { 1 });
+            }
             let lp = Store::at(&root.dir).dir.join(LOG_FILE);
+            if !lp.exists() {
+                bail!("no ingest log at {}; run kb ingest first", lp.display());
+            }
             let log = MerkleLog::open(&lp)?;
             match cmd {
+                LogCmd::Check { .. } => unreachable!(),
                 LogCmd::Verify => {
                     let (n, r) = log.verify()?;
-                    println!("log verified: {n} entries, root {r}");
+                    println!("log verified: {n} entries, root {r}{}", if log.partial_tail_bytes > 0 { format!("; WARN {} uncommitted byte(s) after the last entry will be discarded on the next append", log.partial_tail_bytes) } else { String::new() });
                     Ok(0)
                 }
                 LogCmd::Proof { seq } => {

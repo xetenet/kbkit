@@ -44,20 +44,23 @@ pub fn write_record(root: &Root, owner: &str, project: &str, force: bool) -> Res
 fn record_manifest_hash(root: &Root, hash: &str) -> Result<()> {
     let p = root.path(FILE_TOPIC);
     let text = lf(&fs::read_to_string(&p)?);
-    let line = format!("- {}: MANIFEST.json sha256 {hash} at install (`kb init`).", today());
+    let line = format!("- {}: rule documents hashed; MANIFEST.json sha256 {hash} (`kb init`).", today());
     let mut out = Vec::new();
     let mut inserted = false;
     let mut in_c = false;
     for l in text.lines() {
-        out.push(l.to_string());
-        if l.starts_with("## C.") {
-            in_c = true;
-            continue;
+        if l.starts_with("## ") {
+            in_c = l.starts_with("## C.");
         }
         if in_c && !inserted && l.starts_with("- ") {
+            if !l.contains("(none yet)") {
+                out.push(l.to_string());
+            }
             out.push(line.clone());
             inserted = true;
+            continue;
         }
+        out.push(l.to_string());
     }
     if !inserted {
         out.push(line);
@@ -86,10 +89,8 @@ pub fn run(root: &Root, o: &Opts) -> Result<i32> {
     let rules_written = written.iter().any(|w| RULE_FILES.contains(w));
     if rules_written || !root.path(crate::paths::FILE_MANIFEST).exists() {
         let hash = manifest::save(root, &manifest::build(root)?)?;
-        if written.contains(&FILE_TOPIC) {
-            record_manifest_hash(root, &hash)?;
-        }
-        say(&format!("manifest sha256 {hash}"));
+        record_manifest_hash(root, &hash)?;
+        say(&format!("manifest sha256 {hash}; recorded in STATE_BY_TOPIC.md topic C"));
     } else {
         say("nothing written (all files present; --force rewrites the rule files only)");
         let report = manifest::verify(root)?;

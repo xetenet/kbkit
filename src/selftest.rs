@@ -299,12 +299,13 @@ fn set_state_ages(root: &Root, hours: f64) -> Result<()> {
 }
 
 fn check_hooks(root: &Root, tmp: &Path) -> Result<Check> {
-    let fresh = hooks::stop(root)?.is_none();
+    let fresh = hooks::stop(root).is_empty();
     set_state_ages(root, 5.0)?;
-    let blocked = hooks::stop(root)?.map(|s| s.contains("\"decision\":\"block\"")).unwrap_or(false);
+    let blocked = hooks::stop(root).contains("\"decision\":\"block\"");
+    let not_a_record = hooks::stop(&Root { dir: tmp.join("nowhere") }).contains("\"decision\":\"block\"");
     let marker = root.path(hooks::SKIP_MARKER);
     fs::write(&marker, (chrono::Utc::now() + chrono::Duration::hours(1)).to_rfc3339())?;
-    let skipped = hooks::stop(root)?.is_none();
+    let skipped = hooks::stop(root).is_empty();
     fs::remove_file(&marker)?;
     set_state_ages(root, 0.0)?;
     fs::write(root.path(crate::paths::FILE_ATTENTION), "urgent line\n")?;
@@ -315,22 +316,25 @@ fn check_hooks(root: &Root, tmp: &Path) -> Result<Check> {
     let post = hooks::compact(root, "post")?;
     let settings = tmp.join("settings.json");
     fs::write(&settings, "{\"permissions\":{}}")?;
-    let added = hooks::install_claude_code(root, &settings)?;
-    let again = hooks::install_claude_code(root, &settings)?;
+    let (added, replaced) = hooks::install_claude_code(root, &settings)?;
+    let (again_added, again_replaced) = hooks::install_claude_code(root, &settings)?;
+    let installed = hooks::installed_for(root, &settings);
     fs::write(&settings, "[]")?;
     let malformed = hooks::install_claude_code(root, &settings).is_err();
-    let red = blocked && malformed;
-    let green = fresh && skipped && start_ok && pre.contains("UNFILED STATE") && post.contains("PostCompact") && added.len() == 4 && again.is_empty();
-    Ok(check("hooks.start+stop+compact+install", red, green, "stale files block the stop, malformed settings refused; skip marker honored, §0 and ATTENTION injected, install idempotent and read back"))
+    let red = blocked && malformed && not_a_record;
+    let green = fresh && skipped && start_ok && pre.contains("UNFILED STATE") && post.contains("PostCompact") && added.len() == 4 && replaced.is_empty() && again_added.is_empty() && again_replaced.is_empty() && installed;
+    Ok(check("hooks.start+stop+compact+install", red, green, "stale files and a missing record both block the stop, malformed settings refused; skip marker honored, §0 and ATTENTION injected, install idempotent, read back, and detected by doctor"))
 }
 
 fn check_board(root: &Root) -> Result<Check> {
     let mut b = Board::open(&root.dir)?;
     let bad_status = b.upsert("s1", "t1", Some("flying"), &Fields::default()).is_err();
     b.upsert("s1", "t1", Some("building"), &Fields { title: Some("thread one"), ..Fields::default() })?;
-    let none = b.claim("s1", &["src/a.rs".into()], "editing", 60);
-    let conflict = b.claim("s2", &["src\\a.rs".into()], "also editing", 60);
-    b.claim("s3", &["src/z.rs".into()], "expired", 0);
+    let none = b.claim("s1", &["src/a.rs".into()], "editing", 60)?;
+    let conflict = b.claim("s2", &["./src//sub/../a.rs".into()], "also editing", 60)?;
+    b.claim("s3", &["src/z.rs".into()], "expired", -1)?;
+    let overflow = b.claim("s4", &["x".into()], "", i64::MAX).is_err();
+    let ghost_before = Board::open(&root.dir)?.session_threads("ghost").is_empty();
     b.save()?;
     let reopened = Board::open(&root.dir)?;
     let pruned = reopened.session_claims("s3").is_empty() && !reopened.session_claims("s2").is_empty();
@@ -338,29 +342,32 @@ fn check_board(root: &Root) -> Result<Check> {
     b.release("s2", &[]);
     let replied = b.reply("s1", "t1", "done it");
     let seen = b.seen("s1", "t1");
+    let ghost = b.reply("ghost", "nope", "x");
     b.upsert("s1", "t1", Some("done"), &Fields::default())?;
     b.release("s1", &[]);
     b.save()?;
-    let html = Board::open(&root.dir)?.render_html();
-    let red = bad_status && !conflict.is_empty();
-    let green = none.is_empty() && pruned && replied && seen && html.contains("thread one") && Board::open(&root.dir)?.session_threads("s1")[0]["status"] == serde_json::json!("done");
-    Ok(check("board.threads+claims", red, green, "invalid status refused and a cross-session claim conflicts; expiry prunes, reply/seen work, render shows the thread"))
+    let reopened = Board::open(&root.dir)?;
+    let html = reopened.render_html();
+    let red = bad_status && !conflict.is_empty() && overflow && !ghost;
+    let green = none.is_empty() && pruned && replied && seen && ghost_before && reopened.session_threads("ghost").is_empty() && html.contains("thread one") && reopened.session_threads("s1")[0]["status"] == serde_json::json!("done");
+    Ok(check("board.threads+claims", red, green, "invalid status, a normalized cross-session claim, an overflowing ttl, and a reply to a missing thread all refused without creating a session; expiry prunes, reply/seen work, render shows the thread"))
 }
 
 fn check_sunset(root: &Root) -> Result<Check> {
     let mut b = Board::open(&root.dir)?;
     b.upsert("s9", "open-thread", Some("building"), &Fields::default())?;
-    b.claim("s9", &["x.md".into()], "", 60);
+    b.claim("s9", &["x.md".into()], "", 60)?;
     b.save()?;
-    let blocked = !sunset::run(root, "s9", &[])?.ok;
+    commit_all(root, "selftest: file the registrar proposal")?;
+    let first = sunset::run(root, "s9", &[])?;
+    let blocked = !first.ok && first.steps.iter().filter(|s| s.status == "FAIL").all(|s| s.step.starts_with("board.")) && first.steps.iter().filter(|s| s.status == "FAIL").count() == 2;
     let mut b = Board::open(&root.dir)?;
     b.upsert("s9", "open-thread", Some("done"), &Fields::default())?;
     b.release("s9", &[]);
     b.save()?;
-    commit_all(root, "selftest: file the registrar proposal")?;
     let r = sunset::run(root, "s9", &[])?;
     let failing: Vec<String> = r.steps.iter().filter(|s| s.status == "FAIL").map(|s| format!("{} ({})", s.step, s.detail)).collect();
-    Ok(check("sunset.checklist", blocked, r.ok, if r.ok { "a building thread or a held claim blocks; clean session passes".to_string() } else { format!("still failing: {}", failing.join("; ")) }))
+    Ok(check("sunset.checklist", blocked, r.ok, if r.ok { "exactly the two board steps block on a building thread and a held claim; clean session passes".to_string() } else { format!("still failing: {}", failing.join("; ")) }))
 }
 
 fn check_doctor(root: &Root, tmp: &Path) -> Result<Check> {
@@ -370,7 +377,7 @@ fn check_doctor(root: &Root, tmp: &Path) -> Result<Check> {
     gitrepo::git_ok(&root.dir, &["remote", "add", "origin", "https://example.invalid/x.git"])?;
     let (lines2, ok2) = doctor::run(root, &doctor::Opts { embed_url: None, rerank_url: None, settings: Some(tmp.join("settings.json")) })?;
     gitrepo::git_ok(&root.dir, &["remote", "remove", "origin"])?;
-    let remote_fail = lines2.iter().any(|l| l.check == "record.remote" && l.status == "FAIL");
+    let remote_fail = lines2.iter().any(|l| l.check == "record.verify" && l.status == "DRIFT" && l.detail.contains("origin"));
     Ok(check("doctor.checks", remote_fail && !ok2 && embed_missing, ok && git_ok, "a remote fails the run and a dead endpoint is MISSING; clean root passes with git OK"))
 }
 
@@ -388,7 +395,8 @@ fn check_migrate(root: &Root, tmp: &Path) -> Result<Check> {
     let out_of_range = migrate::verdict(root, &f.name, 7, &[9], "selftest").is_err();
     fs::write(&src, "different content\n")?;
     let refused = migrate::freeze(root, &src).is_err();
-    Ok(check("migrate.freeze+sample+verdict", refused && out_of_range, deterministic && counted, "re-freezing changed content refused, out-of-range miss refused; sample deterministic per seed, misses counted"))
+    let bad_name = migrate::sample(root, "../x", 3, 7).is_err() && migrate::sample(root, &f.name, 3, 0).is_err();
+    Ok(check("migrate.freeze+sample+verdict", refused && out_of_range && bad_name, deterministic && counted, "re-freezing changed content, an out-of-range miss, a path-shaped name, and seed 0 refused; sample deterministic per seed, misses counted"))
 }
 
 fn check_registrar(root: &Root, tmp: &Path) -> Result<Check> {
@@ -398,14 +406,17 @@ fn check_registrar(root: &Root, tmp: &Path) -> Result<Check> {
     fs::write(&proposals, serde_json::json!({ "proposals": [
         { "file": "STATE_BY_PROJECT.md", "after": "### Open items, gated on selftest", "bullet": "- 2026-01-02: registrar selftest proposal, kept.", "why": "test" },
         { "file": "STATE_BY_PROJECT.md", "after": "### no such anchor", "bullet": "- 2026-01-02: orphan.", "why": "test" },
-        { "file": "STATE_BY_TOPIC.md", "after": "## L. Open items, cross-project", "bullet": "- 2026-01-02: breaks lint, see §99.9", "why": "test" }
-    ] }).to_string())?;
+        { "file": "STATE_BY_TOPIC.md", "after": "## L. Open items, cross-project", "bullet": "- 2026-01-02: breaks lint, see §99.9", "why": "test" },
+        { "file": "STATE_BY_PROJECT.md", "after": "### DO-NOT-SHIP checklist (standing, as of {})", "bullet": "- 2026-01-02: injected into §0.", "why": "test" },
+        { "file": "STATE_BY_PROJECT.md", "after": "### Open items, gated on selftest", "bullet": "- undated bullet", "why": "test" }
+    ] }).to_string().replace("{}", &crate::paths::today()))?;
     let a = registrar::apply(root, &proposals)?;
     let topic = fs::read_to_string(root.path(FILE_TOPIC))?;
     let project = fs::read_to_string(root.path(FILE_PROJECT))?;
-    let red = a.rejected.len() == 2 && a.rejected_path.is_some() && !topic.contains("§99.9") && registrar::apply(root, a.rejected_path.as_ref().unwrap()).is_err();
+    let refused = registrar::apply(root, a.rejected_path.as_ref().unwrap()).err().map(|e| e.to_string().contains("never applied")).unwrap_or(false);
+    let red = a.rejected.len() == 4 && a.rejected_path.is_some() && !topic.contains("§99.9") && !project.contains("injected into §0") && refused;
     let green = a.applied.len() == 1 && project.contains("registrar selftest proposal") && report_ok && lint_errors(root)? == 0;
-    Ok(check("registrar.run+apply", red, green, "bad anchor and lint-breaking proposals rejected with the file restored, and the rejected file cannot be applied; good proposal lands, report ends with NOT checked"))
+    Ok(check("registrar.run+apply", red, green, "bad anchor, lint-breaking, §0-targeted, and undated proposals rejected with the file restored, and the rejected file is refused by name; good proposal lands, report ends with NOT checked"))
 }
 
 fn check_mlog(tmp: &Path) -> Result<Check> {
@@ -424,19 +435,25 @@ fn check_mlog(tmp: &Path) -> Result<Check> {
     let tampered = text.replace("\"chunks\":2", "\"chunks\":3");
     fs::write(&lp, &tampered)?;
     let broken = MerkleLog::open(&lp)?.verify().is_err();
+    let bad_hex = text.replacen("\"entry_hash\":\"", "\"entry_hash\":\"\u{e9}", 1);
+    fs::write(&lp, &bad_hex)?;
+    let refused_hex = MerkleLog::open(&lp).is_err();
+    fs::write(&lp, format!("{text}{{\"seq\":3"))?;
+    let tail = MerkleLog::open(&lp)?.partial_tail_bytes > 0;
     fs::write(&lp, &text)?;
     let restored = MerkleLog::open(&lp)?.verify().is_ok();
-    Ok(check("mlog.chain+proof", broken && !wrong_leaf && mono_back, n == 3 && included && restored, "edited payload breaks verify, wrong leaf fails its proof, non-advancing mono refused; chain, proof, and restore verify"))
+    let float_refused = MerkleLog::open(&lp)?.append_with("ingest", &serde_json::json!({ "x": 1.5 }), &cfg, 1004, 40).is_err();
+    Ok(check("mlog.chain+proof", broken && !wrong_leaf && mono_back && refused_hex && tail && float_refused, n == 3 && included && restored, "edited payload, non-hex hash, partial tail, non-advancing mono, and a float payload all refused or surfaced; chain, proof, and restore verify"))
 }
 
 fn check_rerank(tmp: &Path, fake: &FakeEmbed) -> Result<Check> {
     let corpus = tmp.join("corpus").canonicalize()?;
-    let srv = KnowledgeServer::open(&corpus, Some(fast(fake).for_queries()), Some(Reranker::new(&fake.url, None)))?;
+    let srv = KnowledgeServer::open(&corpus, Some(fast(fake).for_queries()), Some(Reranker::new(&fake.url)))?;
     let good = srv.kb_search("Kepler wrote three laws", 3)?;
     let reranked = good["notes"].as_array().map(|a| a.iter().any(|n| n.as_str().unwrap_or("").starts_with("[reranked]"))).unwrap_or(false) && good["results"][0]["arm_scores"]["rerank"].is_number();
     let bad = srv.kb_search("poison sentence bisect", 3)?;
     let degraded = bad["notes"].as_array().map(|a| a.iter().any(|n| n.as_str().unwrap_or("").starts_with("[rerank_failed]"))).unwrap_or(false) && !bad["results"].as_array().map(|a| a.is_empty()).unwrap_or(true);
-    let (order, rep) = Reranker::new(&fake.url, None).rerank("alpha beta", &["nothing".into(), "alpha".into(), "alpha beta".into()]);
+    let (order, rep) = Reranker::new(&fake.url).rerank("alpha beta", &["nothing".into(), "alpha".into(), "alpha beta".into()]);
     let mapped = !rep.failed && order.first().map(|(i, _)| *i) == Some(2) && order.get(1).map(|(i, _)| *i) == Some(1);
     Ok(check("rerank.stage", degraded, reranked && mapped, "a 500 from the reranker degrades loudly with results kept; scores map back to the right documents and reorder the pool"))
 }

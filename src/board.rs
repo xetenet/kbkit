@@ -3,7 +3,7 @@ use serde_json::{json, Map, Value};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use crate::paths::{atomic_write, now_utc, today};
+use crate::paths::{atomic_write, fmt_utc, now_utc, parse_utc, to_slash, today};
 
 pub const BOARD_FILE: &str = "board.json";
 pub const STATUSES: [&str; 9] = ["idea", "design", "planned", "building", "built", "committed", "live", "done", "blocked"];
@@ -11,6 +11,7 @@ pub const DEFAULT_TTL_MIN: i64 = 120;
 
 pub struct Board {
     path: PathBuf,
+    root: PathBuf,
     data: Value,
 }
 
@@ -22,12 +23,30 @@ pub struct Fields<'a> {
     pub rec: Option<&'a str>,
 }
 
-fn normalize_path(p: &str) -> String {
-    p.replace('\\', "/").trim_start_matches("./").trim_end_matches('/').to_string()
+fn normalize_path(root: &Path, p: &str) -> String {
+    let slashed = p.replace('\\', "/");
+    let path = Path::new(&slashed);
+    let rel = if path.is_absolute() { path.strip_prefix(root).map(|r| r.to_path_buf()).unwrap_or_else(|_| path.to_path_buf()) } else { path.to_path_buf() };
+    let mut parts: Vec<String> = Vec::new();
+    for c in rel.components() {
+        match c {
+            std::path::Component::Normal(s) => parts.push(s.to_string_lossy().to_string()),
+            std::path::Component::ParentDir => {
+                parts.pop();
+            }
+            _ => {}
+        }
+    }
+    let joined = parts.join("/");
+    if cfg!(windows) { joined.to_lowercase() } else { joined }
 }
 
-fn parse_ts(s: &str) -> Option<chrono::DateTime<chrono::Utc>> {
-    chrono::DateTime::parse_from_rfc3339(s).map(|t| t.with_timezone(&chrono::Utc)).ok()
+fn session_entry<'a>(sessions: &'a mut Map<String, Value>, session: &str) -> &'a mut Value {
+    let s = sessions.entry(session.to_string()).or_insert(json!({ "name": session.to_uppercase(), "threads": [] }));
+    if !s["threads"].is_array() {
+        s["threads"] = json!([]);
+    }
+    s
 }
 
 impl Board {
@@ -37,7 +56,8 @@ impl Board {
         if !data.is_object() {
             bail!("{} is not a JSON object", path.display());
         }
-        let mut me = Board { path, data };
+        let root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+        let mut me = Board { path, root, data };
         me.prune_claims();
         Ok(me)
     }
@@ -54,27 +74,21 @@ impl Board {
         self.data["sessions"].as_object_mut().unwrap()
     }
 
-    fn threads(&mut self, session: &str) -> &mut Vec<Value> {
-        let s = self.sessions().entry(session.to_string()).or_insert(json!({ "name": session.to_uppercase(), "threads": [] }));
-        if !s["threads"].is_array() {
-            s["threads"] = json!([]);
-        }
-        s["threads"].as_array_mut().unwrap()
+    fn thread_mut(&mut self, session: &str, id: &str) -> Option<&mut Value> {
+        self.data["sessions"].get_mut(session)?.get_mut("threads")?.as_array_mut()?.iter_mut().find(|t| t["id"] == json!(id))
     }
 
     pub fn upsert(&mut self, session: &str, id: &str, status: Option<&str>, f: &Fields) -> Result<Value> {
-        let (title, note, decision, rec) = (f.title, f.note, f.decision, f.rec);
         if let Some(s) = status {
             if !STATUSES.contains(&s) {
                 bail!("status must be one of {}", STATUSES.join(", "));
             }
         }
-        let threads = self.threads(session);
-        let found = threads.iter_mut().find(|t| t["id"] == json!(id));
-        let t = match found {
+        let threads = session_entry(self.sessions(), session)["threads"].as_array_mut().unwrap();
+        let t = match threads.iter_mut().find(|t| t["id"] == json!(id)) {
             Some(t) => t,
             None => {
-                threads.push(json!({ "id": id, "title": title.unwrap_or(id), "status": status.unwrap_or("planned"), "note": note.unwrap_or(""), "decision": decision.unwrap_or(""), "recommendation": rec.unwrap_or(""), "updated_at": today() }));
+                threads.push(json!({ "id": id, "title": f.title.unwrap_or(id), "status": status.unwrap_or("planned"), "note": f.note.unwrap_or(""), "decision": f.decision.unwrap_or(""), "recommendation": f.rec.unwrap_or(""), "updated_at": today() }));
                 return Ok(threads.last().cloned().unwrap());
             }
         };
@@ -85,7 +99,7 @@ impl Board {
                 changed = true;
             }
         }
-        for (k, v) in [("title", title), ("note", note), ("decision", decision), ("recommendation", rec)] {
+        for (k, v) in [("title", f.title), ("note", f.note), ("decision", f.decision), ("recommendation", f.rec)] {
             if let Some(v) = v {
                 if t[k] != json!(v) {
                     t[k] = json!(v);
@@ -100,15 +114,18 @@ impl Board {
     }
 
     pub fn remove(&mut self, session: &str, id: &str) -> bool {
-        let threads = self.threads(session);
-        let before = threads.len();
-        threads.retain(|t| t["id"] != json!(id));
-        threads.len() != before
+        match self.data["sessions"].get_mut(session).and_then(|s| s["threads"].as_array_mut()) {
+            Some(threads) => {
+                let before = threads.len();
+                threads.retain(|t| t["id"] != json!(id));
+                threads.len() != before
+            }
+            None => false,
+        }
     }
 
     pub fn name_session(&mut self, session: &str, name: &str) {
-        let s = self.sessions().entry(session.to_string()).or_insert(json!({ "name": session.to_uppercase(), "threads": [] }));
-        s["name"] = json!(name);
+        session_entry(self.sessions(), session)["name"] = json!(name);
     }
 
     fn prune_claims(&mut self) {
@@ -117,16 +134,19 @@ impl Board {
         }
         let now = chrono::Utc::now();
         let claims = self.data["claims"].as_object_mut().unwrap();
-        let expired: Vec<String> = claims.iter().filter(|(_, c)| c["expires_at"].as_str().and_then(parse_ts).map(|t| now > t).unwrap_or(true)).map(|(k, _)| k.clone()).collect();
+        let expired: Vec<String> = claims.iter().filter(|(_, c)| c["expires_at"].as_str().and_then(parse_utc).map(|t| now > t).unwrap_or(true)).map(|(k, _)| k.clone()).collect();
         for k in expired {
             claims.remove(&k);
         }
     }
 
-    pub fn claim(&mut self, session: &str, paths: &[String], note: &str, ttl_min: i64) -> Vec<(String, String, Vec<String>)> {
-        let mut norm: Vec<String> = paths.iter().map(|p| normalize_path(p)).collect();
+    pub fn claim(&mut self, session: &str, paths: &[String], note: &str, ttl_min: i64) -> Result<Vec<(String, String, Vec<String>)>> {
+        let mut norm: Vec<String> = paths.iter().map(|p| normalize_path(&self.root, p)).filter(|p| !p.is_empty()).collect();
         norm.sort();
         norm.dedup();
+        if norm.is_empty() {
+            bail!("no usable path to claim");
+        }
         let mut conflicts = Vec::new();
         for (other, c) in self.data["claims"].as_object().unwrap() {
             if other == session {
@@ -139,18 +159,23 @@ impl Board {
             }
         }
         let now = chrono::Utc::now();
-        let expires = now + chrono::Duration::minutes(ttl_min);
-        self.data["claims"][session] = json!({ "paths": norm, "note": note, "claimed_at": now.format("%Y-%m-%dT%H:%M:%SZ").to_string(), "expires_at": expires.format("%Y-%m-%dT%H:%M:%SZ").to_string() });
-        conflicts
+        let ttl = chrono::Duration::try_minutes(ttl_min).and_then(|d| now.checked_add_signed(d));
+        let expires = match ttl {
+            Some(e) => e,
+            None => bail!("ttl {ttl_min} minutes is out of range"),
+        };
+        self.data["claims"][session] = json!({ "paths": norm, "note": note, "claimed_at": fmt_utc(&now), "expires_at": fmt_utc(&expires) });
+        Ok(conflicts)
     }
 
     pub fn release(&mut self, session: &str, paths: &[String]) {
+        let root = self.root.clone();
         let claims = self.data["claims"].as_object_mut().unwrap();
         if paths.is_empty() {
             claims.remove(session);
             return;
         }
-        let norm: Vec<String> = paths.iter().map(|p| normalize_path(p)).collect();
+        let norm: Vec<String> = paths.iter().map(|p| normalize_path(&root, p)).collect();
         if let Some(c) = claims.get_mut(session) {
             let kept: Vec<Value> = c["paths"].as_array().map(|a| a.iter().filter(|v| !norm.contains(&v.as_str().unwrap_or("").to_string())).cloned().collect()).unwrap_or_default();
             if kept.is_empty() {
@@ -191,37 +216,49 @@ impl Board {
         }
         for (i, c) in self.data["captures"].as_array().unwrap_or(&vec![]).iter().enumerate() {
             if c["handled"] != json!(true) {
-                out.push(format!("[idea #{i}] {}   ({})", c["text"].as_str().unwrap_or(""), c["ts"].as_str().unwrap_or("")));
+                out.push(format!("[idea #{i}] {}   ({})  mark with: kb board idea-done {i}", c["text"].as_str().unwrap_or(""), c["ts"].as_str().unwrap_or("")));
             }
         }
         out
     }
 
+    pub fn idea_done(&mut self, index: usize) -> bool {
+        match self.data["captures"].as_array_mut().and_then(|a| a.get_mut(index)) {
+            Some(c) => {
+                c["handled"] = json!(true);
+                true
+            }
+            None => false,
+        }
+    }
+
     pub fn reply(&mut self, session: &str, id: &str, text: &str) -> bool {
         let ts = now_utc();
-        for t in self.threads(session).iter_mut() {
-            if t["id"] == json!(id) {
+        match self.thread_mut(session, id) {
+            Some(t) => {
                 let status = t["status"].clone();
                 t["claude_response"] = json!({ "text": text, "ts": ts, "status_at": status });
-                return true;
+                true
             }
+            None => false,
         }
-        false
     }
 
     pub fn seen(&mut self, session: &str, id: &str) -> bool {
-        for t in self.threads(session).iter_mut() {
-            if t["id"] == json!(id) {
+        match self.thread_mut(session, id) {
+            Some(t) => {
                 if let Some(rs) = t["responses"].as_array_mut() {
                     for r in rs {
                         r["seen"] = json!(true);
                     }
                 }
-                t.as_object_mut().map(|o| o.remove("chat_requested"));
-                return true;
+                if let Some(o) = t.as_object_mut() {
+                    o.remove("chat_requested");
+                }
+                true
             }
+            None => false,
         }
-        false
     }
 
     pub fn show(&self) -> String {
@@ -229,13 +266,14 @@ impl Board {
     }
 
     pub fn render_html(&self) -> String {
-        let esc = |s: &str| s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
+        let esc = |s: &str| s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;").replace('\'', "&#39;");
         let mut rows = String::new();
         if let Some(sessions) = self.data["sessions"].as_object() {
             for (sk, s) in sessions {
                 for t in s["threads"].as_array().unwrap_or(&vec![]) {
                     let g = |k: &str| esc(t[k].as_str().unwrap_or(""));
-                    rows.push_str(&format!("<tr><td>{}</td><td>{}</td><td class=\"s-{}\">{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>\n", esc(sk), g("id"), g("status"), g("status"), g("title"), g("note"), g("decision"), g("updated_at")));
+                    let status = t["status"].as_str().filter(|s| STATUSES.contains(s)).unwrap_or("unknown");
+                    rows.push_str(&format!("<tr><td>{}</td><td>{}</td><td class=\"s-{status}\">{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>\n", esc(sk), g("id"), esc(status), g("title"), g("note"), g("decision"), g("updated_at")));
                 }
             }
         }
@@ -244,6 +282,19 @@ impl Board {
             let paths: Vec<String> = c["paths"].as_array().map(|a| a.iter().filter_map(|v| v.as_str().map(&esc)).collect()).unwrap_or_default();
             claims.push_str(&format!("<li><b>{}</b> until {}: {}</li>\n", esc(&sess), esc(c["expires_at"].as_str().unwrap_or("")), paths.join(", ")));
         }
-        format!("<!doctype html><html><head><meta charset=\"utf-8\"><title>Board</title><style>body{{font-family:system-ui,sans-serif;margin:24px;background:#fff;color:#111}}table{{border-collapse:collapse;width:100%}}td,th{{border-bottom:1px solid #ddd;padding:6px 8px;text-align:left;vertical-align:top;font-size:14px}}.s-blocked{{color:#b00}}.s-done,.s-live{{color:#070}}.s-building{{color:#850}}@media(prefers-color-scheme:dark){{body{{background:#111;color:#eee}}td,th{{border-color:#333}}}}</style></head><body><h1>Board</h1><p>updated {}</p><table><thead><tr><th>session</th><th>id</th><th>status</th><th>title</th><th>note</th><th>decision</th><th>updated</th></tr></thead><tbody>{}</tbody></table><h2>Claims</h2><ul>{}</ul></body></html>", esc(self.data["updated_at"].as_str().unwrap_or("")), rows, claims)
+        let style = [
+            ":root{--bg:#fff;--fg:#111;--line:#ddd}",
+            "@media(prefers-color-scheme:dark){:root:not([data-theme=light]){--bg:#111;--fg:#eee;--line:#333}}",
+            ":root[data-theme=dark]{--bg:#111;--fg:#eee;--line:#333}",
+            "body{font-family:system-ui,sans-serif;margin:0;padding:24px 16px;background:var(--bg);color:var(--fg)}",
+            "table{border-collapse:collapse;width:100%}td,th{border-bottom:1px solid var(--line);padding:6px 8px;text-align:left;vertical-align:top;font-size:14px}",
+            ".s-blocked{color:#b00}.s-done,.s-live{color:#070}.s-building{color:#850}",
+        ]
+        .concat();
+        format!(
+            "<!doctype html><html><head><meta charset=\"utf-8\"><title>Board</title><style>{style}</style></head><body><h1>Board</h1><p>{} · updated {}</p><table><thead><tr><th>session</th><th>id</th><th>status</th><th>title</th><th>note</th><th>decision</th><th>updated</th></tr></thead><tbody>{rows}</tbody></table><h2>Claims</h2><ul>{claims}</ul></body></html>",
+            esc(&to_slash(&self.root)),
+            esc(self.data["updated_at"].as_str().unwrap_or(""))
+        )
     }
 }

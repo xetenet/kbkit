@@ -12,8 +12,10 @@ use kbkit::reader::{blocks_from_pages, can_handle_text, decode, Block};
 const TOL: f64 = 1e-9;
 
 fn golden(name: &str) -> Value {
-    let p = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden").join(name);
-    serde_json::from_slice(&fs::read(&p).unwrap_or_else(|e| panic!("{}: {e}", p.display()))).unwrap()
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden");
+    let prov: Value = fs::read(dir.join("PROVENANCE.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or(Value::Null);
+    let p = dir.join(name);
+    serde_json::from_slice(&fs::read(&p).unwrap_or_else(|e| panic!("{}: {e}", p.display()))).unwrap_or_else(|e| panic!("{} (fixtures from kbforge {} generated {}): {e}", p.display(), prov["kbforge_commit"], prov["generated"]))
 }
 
 fn strs(v: &Value) -> Vec<String> {
@@ -132,6 +134,7 @@ fn blocks_match_kbforge() {
         assert_eq!(b.text, w["text"].as_str().unwrap());
         assert_eq!(b.page as u64, w["page"].as_u64().unwrap());
         assert_eq!(b.section.as_deref(), w["section"].as_str());
+        assert_eq!(b.kind, w["kind"].as_str().unwrap());
     }
     let ws = &g["stats"];
     assert_eq!(stats.blocks as u64, ws["blocks"].as_u64().unwrap());

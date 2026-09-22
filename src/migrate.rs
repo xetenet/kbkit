@@ -16,18 +16,31 @@ pub struct Frozen {
     pub bytes: usize,
 }
 
+fn checked_name(name: &str) -> Result<()> {
+    if name.is_empty() || name.contains('/') || name.contains('\\') || name == "." || name == ".." || name.eq_ignore_ascii_case("FROZEN.json") || name.contains(".sample-") {
+        bail!("{name:?} is not a usable archive name");
+    }
+    Ok(())
+}
+
 pub fn freeze(root: &Root, source: &Path) -> Result<Frozen> {
     root.require()?;
     let bytes = fs::read(source).with_context(|| format!("read {}", source.display()))?;
     let name = source.file_name().map(|n| n.to_string_lossy().to_string()).context("source has no file name")?;
+    checked_name(&name)?;
     let dest = root.path(ARCHIVE_DIR).join(&name);
-    if dest.exists() && fs::read(&dest)? != bytes {
-        bail!("{} already exists with different content; a frozen original is never overwritten", dest.display());
-    }
-    atomic_write(&dest, &bytes)?;
     let sha = digest_bytes(&bytes);
     let fp = root.path(FROZEN_FILE);
     let mut frozen: Value = if fp.exists() { serde_json::from_slice(&fs::read(&fp)?)? } else { json!({}) };
+    if dest.exists() {
+        if fs::read(&dest)? != bytes {
+            bail!("{} already exists with different content; a frozen original is never overwritten", dest.display());
+        }
+        if frozen[&name]["sha256"] == json!(sha) {
+            return Ok(Frozen { name, sha256: sha, bytes: bytes.len() });
+        }
+    }
+    atomic_write(&dest, &bytes)?;
     frozen[&name] = json!({ "sha256": sha, "bytes": bytes.len(), "frozen_on": today() });
     atomic_write(&fp, &serde_json::to_vec_pretty(&frozen)?)?;
     Ok(Frozen { name, sha256: sha, bytes: bytes.len() })
@@ -44,6 +57,10 @@ fn xorshift(state: &mut u64) -> u64 {
 
 pub fn sample(root: &Root, name: &str, n: usize, seed: u64) -> Result<Value> {
     root.require()?;
+    checked_name(name)?;
+    if seed == 0 {
+        bail!("seed must be 1 or more");
+    }
     let src = root.path(ARCHIVE_DIR).join(name);
     let bytes = fs::read(&src).with_context(|| format!("{} is not frozen; run kb migrate freeze first", src.display()))?;
     let fp = root.path(FROZEN_FILE);
@@ -66,7 +83,6 @@ pub fn sample(root: &Root, name: &str, n: usize, seed: u64) -> Result<Value> {
                 }
                 cur.clear();
             }
-            cur_start = line_no + 1;
         } else {
             if cur.is_empty() {
                 cur_start = line_no;
@@ -77,7 +93,7 @@ pub fn sample(root: &Root, name: &str, n: usize, seed: u64) -> Result<Value> {
     if passages.is_empty() {
         bail!("{} has no passage of {MIN_BLOCK} characters or more", src.display());
     }
-    let mut state = seed.max(1);
+    let mut state = seed;
     let mut picked: Vec<usize> = Vec::new();
     let want = n.min(passages.len());
     while picked.len() < want {
@@ -96,6 +112,7 @@ pub fn sample(root: &Root, name: &str, n: usize, seed: u64) -> Result<Value> {
 
 pub fn verdict(root: &Root, name: &str, seed: u64, misses: &[usize], checker: &str) -> Result<Value> {
     root.require()?;
+    checked_name(name)?;
     let sp = root.path(ARCHIVE_DIR).join(format!("{name}.sample-{seed}.json"));
     let mut s: Value = serde_json::from_slice(&fs::read(&sp).with_context(|| format!("no sample {}; run kb migrate sample first", sp.display()))?)?;
     let total = s["passages"].as_array().map(|a| a.len()).unwrap_or(0);

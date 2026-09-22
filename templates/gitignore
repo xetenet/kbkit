@@ -6,6 +6,7 @@
 !.githooks/pre-commit
 !.githooks/pre-push
 !MANIFEST.json
+!ATTENTION.md
 !ARCHIVAL_PROTOCOL.md
 !VERIFIER_PROTOCOL.md
 !SUNSET_PROTOCOL.md

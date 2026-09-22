@@ -34,26 +34,23 @@ fn run_cmd(cmd: &str, args: &[&str]) -> Option<String> {
     Command::new(cmd).args(args).output().ok().filter(|o| o.status.success()).map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
 }
 
-fn free_disk_gib(path: &Path) -> Option<f64> {
+fn machine(path: &Path) -> (Option<f64>, Option<f64>) {
     if cfg!(windows) {
-        let drive = path.to_string_lossy().chars().take(2).collect::<String>();
-        let out = run_cmd("powershell.exe", &["-NoProfile", "-Command", &format!("(Get-PSDrive -Name '{}').Free", drive.trim_end_matches(':'))])?;
-        out.parse::<f64>().ok().map(|b| b / 1_073_741_824.0)
+        let drive: String = path.to_string_lossy().chars().take(1).collect();
+        let script = format!("$d=(Get-PSDrive -Name '{drive}' -ErrorAction SilentlyContinue).Free; $m=(Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory; \"$d $m\"");
+        let out = run_cmd("powershell.exe", &["-NoProfile", "-Command", &script]).unwrap_or_default();
+        let mut it = out.split_whitespace();
+        let disk = it.next().and_then(|s| s.parse::<f64>().ok()).map(|b| b / 1_073_741_824.0);
+        let ram = it.next().and_then(|s| s.parse::<f64>().ok()).map(|b| b / 1_073_741_824.0);
+        (disk, ram)
     } else {
-        let out = run_cmd("df", &["-k", &path.to_string_lossy()])?;
-        let last = out.lines().last()?;
-        last.split_whitespace().nth(3)?.parse::<f64>().ok().map(|k| k / 1_048_576.0)
-    }
-}
-
-fn total_ram_gib() -> Option<f64> {
-    if cfg!(windows) {
-        run_cmd("powershell.exe", &["-NoProfile", "-Command", "(Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory"])?.parse::<f64>().ok().map(|b| b / 1_073_741_824.0)
-    } else if cfg!(target_os = "macos") {
-        run_cmd("sysctl", &["-n", "hw.memsize"])?.parse::<f64>().ok().map(|b| b / 1_073_741_824.0)
-    } else {
-        let s = std::fs::read_to_string("/proc/meminfo").ok()?;
-        s.lines().find(|l| l.starts_with("MemTotal:"))?.split_whitespace().nth(1)?.parse::<f64>().ok().map(|k| k / 1_048_576.0)
+        let disk = run_cmd("df", &["-k", &path.to_string_lossy()]).and_then(|o| o.lines().last().and_then(|l| l.split_whitespace().nth(3)).and_then(|s| s.parse::<f64>().ok())).map(|k| k / 1_048_576.0);
+        let ram = if cfg!(target_os = "macos") {
+            run_cmd("sysctl", &["-n", "hw.memsize"]).and_then(|s| s.parse::<f64>().ok()).map(|b| b / 1_073_741_824.0)
+        } else {
+            std::fs::read_to_string("/proc/meminfo").ok().and_then(|s| s.lines().find(|l| l.starts_with("MemTotal:")).and_then(|l| l.split_whitespace().nth(1)).and_then(|v| v.parse::<f64>().ok())).map(|k| k / 1_048_576.0)
+        };
+        (disk, ram)
     }
 }
 
@@ -70,7 +67,7 @@ pub fn run(root: &Root, o: &Opts) -> Result<(Vec<Line>, bool)> {
     let is_record = root.path(FILE_ARCHIVAL).exists();
     if is_record {
         match manifest::verify(root) {
-            Ok(v) if v.clean() => line(&mut out, "record.verify", "OK", format!("manifest {}", &v.manifest_hash[..16])),
+            Ok(v) if v.clean() => line(&mut out, "record.verify", "OK", format!("manifest {}, no remote, hooks executable", &v.manifest_hash[..16])),
             Ok(v) => {
                 line(&mut out, "record.verify", "DRIFT", format!("modified {:?} missing {:?} remotes {:?} hook-modes {:?} repo={}", v.modified, v.missing, v.remotes, v.hooks_not_executable, v.repo));
                 fail = true;
@@ -87,46 +84,58 @@ pub fn run(root: &Root, o: &Opts) -> Result<(Vec<Line>, bool)> {
         }
     } else {
         line(&mut out, "record", "INFO", "no ARCHIVAL_PROTOCOL.md here; this root is index-only");
+        if gitrepo::is_repo(&root.dir) {
+            match gitrepo::remotes(&root.dir) {
+                Ok(r) if !r.is_empty() => line(&mut out, "root.remote", "INFO", format!("remotes present: {}", r.join(", "))),
+                _ => {}
+            }
+        }
     }
     let store = Store::at(&root.dir);
     if store.exists() {
-        let chunks = store.load_chunks()?;
-        line(&mut out, "store.chunks", "OK", format!("{} chunk(s)", chunks.len()));
-        if store.bm25_path().exists() {
-            match crate::bm25::Bm25::load(&store.bm25_path()) {
-                Ok(b) => {
-                    let s = b.stats();
-                    line(&mut out, "store.lexical", if s.n == chunks.len() { "OK" } else { "DRIFT" }, format!("{} indexed of {} chunks", s.n, chunks.len()));
-                    if s.n != chunks.len() {
-                        fail = true;
+        match store.load_chunks() {
+            Err(e) => {
+                line(&mut out, "store.chunks", "FAIL", e.to_string());
+                fail = true;
+            }
+            Ok(chunks) => {
+                line(&mut out, "store.chunks", "OK", format!("{} chunk(s)", chunks.len()));
+                if store.bm25_path().exists() {
+                    match crate::bm25::Bm25::load(&store.bm25_path()) {
+                        Ok(b) => {
+                            let n = b.stats().n;
+                            line(&mut out, "store.lexical", if n == chunks.len() { "OK" } else { "DRIFT" }, format!("{n} indexed of {} chunks", chunks.len()));
+                            fail |= n != chunks.len();
+                        }
+                        Err(e) => {
+                            line(&mut out, "store.lexical", "FAIL", e.to_string());
+                            fail = true;
+                        }
                     }
+                } else {
+                    line(&mut out, "store.lexical", "MISSING", "no bm25.json; run kb ingest");
                 }
-                Err(e) => {
-                    line(&mut out, "store.lexical", "FAIL", e.to_string());
-                    fail = true;
-                }
-            }
-        } else {
-            line(&mut out, "store.lexical", "MISSING", "no bm25.json; run kb ingest");
-        }
-        if store.vindex_exists() {
-            match VectorIndex::load(&store.vindex_dir()) {
-                Ok(v) => {
-                    let orphans = v.ids().iter().filter(|id| !chunks.contains_key(*id)).count();
-                    line(&mut out, "store.dense", if orphans == 0 { "OK" } else { "DRIFT" }, format!("dim {} rows {} orphans {orphans}", v.dim, v.ids().len()));
-                }
-                Err(e) => {
-                    line(&mut out, "store.dense", "FAIL", e.to_string());
-                    fail = true;
+                if store.vindex_exists() {
+                    match VectorIndex::load(&store.vindex_dir()) {
+                        Ok(v) => {
+                            let orphans = v.ids().iter().filter(|id| !chunks.contains_key(*id)).count();
+                            line(&mut out, "store.dense", if orphans == 0 { "OK" } else { "DRIFT" }, format!("dim {} rows {} orphans {orphans}", v.dim, v.ids().len()));
+                        }
+                        Err(e) => {
+                            line(&mut out, "store.dense", "FAIL", e.to_string());
+                            fail = true;
+                        }
+                    }
+                } else {
+                    line(&mut out, "store.dense", "MISSING", "no vector index; searches are lexical and literal only");
                 }
             }
-        } else {
-            line(&mut out, "store.dense", "MISSING", "no vector index; searches are lexical and literal only");
         }
         let lp = store.dir.join(LOG_FILE);
         if lp.exists() {
-            match MerkleLog::open(&lp).and_then(|l| l.verify()) {
-                Ok((n, r)) => line(&mut out, "store.log", "OK", format!("{n} entries, root {}", &r[..16])),
+            match MerkleLog::open(&lp).and_then(|l| l.verify().map(|(n, r)| (n, r, l.partial_tail_bytes))) {
+                Ok((n, r, 0)) => line(&mut out, "store.log", "OK", format!("{n} entries, root {}", &r[..16])),
+                Ok((n, r, tail)) => line(&mut out, "store.log", "WARN", format!("{n} entries, root {}, {tail} uncommitted byte(s) after the last entry", &r[..16])),
                 Err(e) => {
                     line(&mut out, "store.log", "FAIL", e.to_string());
                     fail = true;
@@ -146,7 +155,14 @@ pub fn run(root: &Root, o: &Opts) -> Result<(Vec<Line>, bool)> {
     } else {
         line(&mut out, "store", "MISSING", "no .kb/ index here; run kb ingest");
     }
-    let config = store.load_config().unwrap_or_default();
+    let config = match store.load_config() {
+        Ok(c) => c,
+        Err(e) => {
+            line(&mut out, "store.config", "FAIL", e.to_string());
+            fail = true;
+            Default::default()
+        }
+    };
     match o.embed_url.clone().or(config.embed_url.clone()) {
         Some(url) => {
             let e = Embedder::new(&url, config.embed_model.as_deref().unwrap_or(DEFAULT_MODEL), &config.query_instruct).for_queries();
@@ -157,42 +173,29 @@ pub fn run(root: &Root, o: &Opts) -> Result<(Vec<Line>, bool)> {
         }
         None => line(&mut out, "embed.endpoint", "NOT CONFIGURED", "no --embed-url and none recorded at ingest"),
     }
-    match &o.rerank_url {
+    match o.rerank_url.clone().or(config.rerank_url.clone()) {
         Some(url) => {
-            let r = Reranker::new(url, None);
-            let (_, rep) = r.rerank("probe", &["one".into(), "two".into()]);
-            if rep.failed { line(&mut out, "rerank.endpoint", "MISSING", format!("{url}: {}", rep.reason)) } else { line(&mut out, "rerank.endpoint", "OK", url.clone()) }
+            let (_, rep) = Reranker::new(&url).rerank("probe", &["one".into(), "two".into()]);
+            if rep.failed { line(&mut out, "rerank.endpoint", "MISSING", format!("{url}: {}", rep.reason)) } else { line(&mut out, "rerank.endpoint", "OK", url) }
         }
-        None => line(&mut out, "rerank.endpoint", "NOT CONFIGURED", "no --rerank-url; the floor's preferred arm is absent"),
+        None => line(&mut out, "rerank.endpoint", "NOT CONFIGURED", "no --rerank-url and none recorded at ingest"),
     }
-    match free_disk_gib(&root.dir) {
+    let (disk, ram) = machine(&root.dir);
+    match disk {
         Some(g) => line(&mut out, "disk.free", if g < 2.0 { "WARN" } else { "OK" }, format!("{g:.1} GiB free at the root")),
         None => line(&mut out, "disk.free", "UNVERIFIED", "could not measure"),
     }
-    match total_ram_gib() {
+    match ram {
         Some(g) => line(&mut out, "ram.total", if g < 8.0 { "WARN" } else { "OK" }, format!("{g:.1} GiB")),
         None => line(&mut out, "ram.total", "UNVERIFIED", "could not measure"),
     }
-    let settings = o.settings.clone().or_else(hooks::default_claude_settings);
-    match settings {
+    match o.settings.clone().or_else(hooks::default_claude_settings) {
         Some(p) if p.exists() => {
-            let text = std::fs::read_to_string(&p).unwrap_or_default();
-            let rootp = crate::paths::to_slash(&root.dir);
-            let installed = text.contains(&format!("--root \\\"{rootp}\\\" hook")) || text.contains(&format!("--root \"{rootp}\" hook"));
+            let installed = hooks::installed_for(root, &p);
             line(&mut out, "harness.claude-code", if installed { "OK" } else { "MISSING" }, if installed { format!("hooks installed in {}", p.display()) } else { format!("no kb hooks for this root in {}; run kb hooks install --harness claude-code", p.display()) });
         }
         Some(p) => line(&mut out, "harness.claude-code", "MISSING", format!("{} does not exist", p.display())),
         None => line(&mut out, "harness.claude-code", "UNVERIFIED", "no home directory found"),
-    }
-    if gitrepo::is_repo(&root.dir) {
-        match gitrepo::remotes(&root.dir) {
-            Ok(r) if r.is_empty() => line(&mut out, "record.remote", "OK", "no remote"),
-            Ok(r) => {
-                line(&mut out, "record.remote", "FAIL", format!("remotes present: {}", r.join(", ")));
-                fail = true;
-            }
-            Err(e) => line(&mut out, "record.remote", "UNVERIFIED", e.to_string()),
-        }
     }
     Ok((out, !fail))
 }

@@ -8,13 +8,9 @@ pub const PAIR_OVERHEAD_TOKENS: usize = 8;
 
 #[derive(Clone, Debug, Default)]
 pub struct Report {
-    pub ran: bool,
     pub failed: bool,
     pub reason: String,
-    pub docs: usize,
     pub scored: usize,
-    pub calls: usize,
-    pub batches: usize,
     pub oversized: Vec<usize>,
 }
 
@@ -24,24 +20,15 @@ pub fn estimate_tokens(text: &str) -> usize {
 
 pub struct Reranker {
     pub url: String,
-    pub model: Option<String>,
-    pub batch: usize,
-    pub max_batch_tokens: usize,
     agent: ureq::Agent,
 }
 
 impl Reranker {
-    pub fn new(url: &str, model: Option<&str>) -> Self {
-        Reranker {
-            url: url.trim_end_matches('/').to_string(),
-            model: model.map(|m| m.to_string()),
-            batch: DEFAULT_BATCH,
-            max_batch_tokens: DEFAULT_BATCH_TOKENS,
-            agent: ureq::AgentBuilder::new().timeout(Duration::from_secs(120)).build(),
-        }
+    pub fn new(url: &str) -> Self {
+        Reranker { url: url.trim_end_matches('/').to_string(), agent: ureq::AgentBuilder::new().timeout(Duration::from_secs(120)).build() }
     }
 
-    pub fn plan_batches(&self, query: &str, docs: &[String]) -> (Vec<Vec<usize>>, Vec<usize>) {
+    pub fn plan_batches(query: &str, docs: &[String]) -> (Vec<Vec<usize>>, Vec<usize>) {
         let q = estimate_tokens(query);
         let mut batches: Vec<Vec<usize>> = Vec::new();
         let mut current: Vec<usize> = Vec::new();
@@ -49,10 +36,10 @@ impl Reranker {
         let mut oversized = Vec::new();
         for (i, d) in docs.iter().enumerate() {
             let cost = q + estimate_tokens(d) + PAIR_OVERHEAD_TOKENS;
-            if cost > self.max_batch_tokens {
+            if cost > DEFAULT_BATCH_TOKENS {
                 oversized.push(i);
             }
-            if !current.is_empty() && (current.len() >= self.batch || current_tokens + cost > self.max_batch_tokens) {
+            if !current.is_empty() && (current.len() >= DEFAULT_BATCH || current_tokens + cost > DEFAULT_BATCH_TOKENS) {
                 batches.push(std::mem::take(&mut current));
                 current_tokens = 0;
             }
@@ -69,12 +56,10 @@ impl Reranker {
         if docs.is_empty() {
             return Ok(vec![]);
         }
-        let mut payload = json!({ "query": query, "documents": docs, "top_n": docs.len() });
-        if let Some(m) = &self.model {
-            payload["model"] = json!(m);
-        }
+        let payload = json!({ "query": query, "documents": docs, "top_n": docs.len() });
         let resp = self.agent.post(&format!("{}/v1/rerank", self.url)).set("Content-Type", "application/json").send_json(payload).map_err(|e| match e {
-            ureq::Error::Status(code, _) => format!("HTTP {code} from the rerank endpoint; a 500 is most often the batch exceeding the server's n_batch"),
+            ureq::Error::Status(500, _) => "HTTP 500 from the rerank endpoint; most often the batch exceeds the server's n_batch".to_string(),
+            ureq::Error::Status(code, _) => format!("HTTP {code} from the rerank endpoint"),
             other => format!("rerank endpoint unreachable: {}", other.to_string().chars().take(120).collect::<String>()),
         })?;
         let body: Value = resp.into_json().map_err(|e| format!("rerank response is not JSON: {e}"))?;
@@ -101,28 +86,26 @@ impl Reranker {
     pub fn rerank(&self, query: &str, docs: &[String]) -> (Vec<(usize, f64)>, Report) {
         let n = docs.len();
         if n == 0 {
-            return (vec![], Report { ran: true, ..Default::default() });
+            return (vec![], Report::default());
         }
-        let (batches, oversized) = self.plan_batches(query, docs);
+        let (batches, oversized) = Self::plan_batches(query, docs);
         let mut scores: Vec<Option<f64>> = vec![None; n];
-        let mut calls = 0;
         for indices in &batches {
             let batch: Vec<String> = indices.iter().map(|&i| docs[i].clone()).collect();
             match self.score(query, &batch) {
                 Ok(vals) => {
-                    calls += 1;
                     for (i, v) in indices.iter().zip(vals) {
                         scores[*i] = Some(v);
                     }
                 }
                 Err(reason) => {
                     let out: Vec<(usize, f64)> = (0..n).map(|i| (i, f64::NAN)).collect();
-                    return (out, Report { ran: true, failed: true, reason, docs: n, scored: 0, calls, batches: batches.len(), oversized });
+                    return (out, Report { failed: true, reason, scored: 0, oversized });
                 }
             }
         }
         let mut order: Vec<(usize, f64)> = scores.iter().enumerate().map(|(i, s)| (i, s.unwrap_or(f64::NAN))).collect();
         order.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal).then(a.0.cmp(&b.0)));
-        (order, Report { ran: true, failed: false, reason: String::new(), docs: n, scored: n, calls, batches: batches.len(), oversized })
+        (order, Report { failed: false, reason: String::new(), scored: n, oversized })
     }
 }

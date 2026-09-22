@@ -39,9 +39,9 @@ If unsure where something belongs, file it under the most specific file 1 sectio
 
 ## 3. Rewind: git, allowlist-only, no remote
 
-The record directory is a git repository that tracks **only** the files named in `.gitignore`'s allowlist. Everything else (boards, logs, caches, indexes) is ignored by default. To track a new file, add an explicit `!name` line with a dated comment saying why.
+The record directory is a git repository that tracks **only** the files named in `.gitignore`'s allowlist. Everything else (boards, logs, caches, indexes) is ignored by default. To track a new file, add an explicit `!name` line with a dated comment saying why, then `kb manifest accept` and record the hash and reason in topic C, since `.gitignore` is a hashed rule file.
 
-- Commit at the end of every session that edited the record: `git add <files>` then `git commit -m "YYYY-MM-DD: what changed"`. Never `git add -A`.
+- Commit at the end of every session that edited the record, and after any edit that touched an identifier: `git add <files>` then `git commit -m "YYYY-MM-DD: what changed"`. Never `git add -A`.
 - Tag the last commit of each day: `kb git tag` (creates `state-YYYY-MM-DD` on HEAD).
 - Rewind one file to a day: `kb git rewind state-YYYY-MM-DD STATE_BY_PROJECT.md`. This is a checkout of the path followed by a commit, never a reset. History is kept, so a botched rewind is itself rewindable.
 - Inspect without touching: `git show state-YYYY-MM-DD:STATE_BY_PROJECT.md`.

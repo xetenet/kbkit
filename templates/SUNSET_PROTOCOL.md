@@ -36,7 +36,7 @@ Retract what turned out wrong. If something filed earlier this session proved fa
 
 "Of note" means anything another machine or person may need. Local-only work is one disk failure from gone.
 
-- Push the branch and **verify the push landed**: `git rev-list --left-right --count HEAD...@{u}` reads `0 0`. A push that printed an error and scrolled away is not a push.
+- Push the branch and **verify the push landed**: the first number of `git rev-list --left-right --count HEAD...@{u}` reads `0`. A push that printed an error and scrolled away is not a push.
 - Record **which branch and where**, by name, in file 1.
 - **The record directory never goes to a remote.** Do not push anything containing key material or credential-shaped files. When unsure, do not push and record why.
 

@@ -28,10 +28,6 @@ fn step(steps: &mut Vec<Step>, name: &str, ok: bool, detail: impl Into<String>) 
     steps.push(Step { step: name.into(), status: if ok { "PASS".into() } else { "FAIL".into() }, detail: detail.into() });
 }
 
-fn warn(steps: &mut Vec<Step>, name: &str, detail: impl Into<String>) {
-    steps.push(Step { step: name.into(), status: "WARN".into(), detail: detail.into() });
-}
-
 pub fn run(root: &Root, session: &str, repos: &[String]) -> Result<Report> {
     root.require()?;
     let mut steps = Vec::new();
@@ -67,7 +63,7 @@ pub fn run(root: &Root, session: &str, repos: &[String]) -> Result<Report> {
                 let ahead: u64 = counts.split_whitespace().next().and_then(|s| s.parse().ok()).unwrap_or(0);
                 step(&mut steps, &format!("repo.{label}.pushed"), ahead == 0, format!("branch {branch}: {ahead} commit(s) ahead of upstream"));
             }
-            Err(_) => warn(&mut steps, &format!("repo.{label}.pushed"), format!("branch {branch} has no upstream; record the branch name and why it is not pushed")),
+            Err(_) => step(&mut steps, &format!("repo.{label}.pushed"), false, format!("branch {branch} has no upstream; push it, or record the branch name and why it stays local, then re-run without --repo for it")),
         }
     }
     let board = Board::open(&root.dir)?;

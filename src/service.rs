@@ -76,6 +76,7 @@ pub fn note(code: &str, args: &[&dyn std::fmt::Display]) -> String {
         "timeline_coverage" => format!("TIMELINE COVERAGE: only {} of {} searchable chunks carry a date, so this timeline arranges that subset and nothing more. A thin timeline is NOT a thin corpus -- the other {} chunks are fully searchable by kb_search and simply carry no extractable date.", a(0), a(1), a(2)),
         "timeline_truncated" => format!("Showing the first {} of {} chunks whose event_date falls in the requested range, ascending. The remaining {} are in range and not shown; narrow start/end to reach them.", a(0), a(1), a(2)),
         "integrity_failed" => format!("INTEGRITY: {} chunk(s) in this store no longer hash to their own id; their text was altered after ingest. They are served with integrity_verified=false and must not be quoted as the source.", a(0)),
+        "rerank_oversized" => format!("{} passage(s) exceeded the reranker's batch budget on their own and were sent unbatched; if the endpoint answered 500, its batch is smaller than one passage.", a(0)),
         "rerank_failed" => "DEGRADED: these results were NOT reordered by the cross-encoder; it failed for this query. They are in fused retrieval order, which is a weaker ranking. Treat the ordering as approximate and read further down the list than you otherwise would.".to_string(),
         "reranked" => format!("The top {} results were re-scored by a cross-encoder that read the query and each passage together; its score is arm_scores.rerank and decided the final order below any literal matches.", a(0)),
         other => unreachable!("unknown note code {other}"),
@@ -432,6 +433,9 @@ impl KnowledgeServer {
         if let Some(rr) = &self.reranker {
             let texts: Vec<String> = hits.iter().map(|h| self.chunks.get(&h.id).map(|c| c.text.clone()).unwrap_or_default()).collect();
             let (order, report) = rr.rerank(&clean, &texts);
+            if !report.oversized.is_empty() {
+                notes.push(note("rerank_oversized", &[&report.oversized.len()]));
+            }
             if report.failed {
                 notes.push(note("rerank_failed", &[]));
             } else {
