@@ -175,7 +175,7 @@ pub fn run(root: &Root, o: &Opts) -> Result<(Vec<Line>, bool)> {
         }
         match crate::floor::Floor::load(&store.floor_path()) {
             Ok(f) if f.calibrated() => line(&mut out, "store.floor", "OK", format!("{} calibrated arm(s)", f.arms.len())),
-            Ok(_) => line(&mut out, "store.floor", "UNCALIBRATED", "no floor.json; relevance verdicts are uncalibrated"),
+            Ok(_) => line(&mut out, "store.floor", "UNCALIBRATED", if store.floor_path().exists() { "floor.json holds no arm useful enough to judge by; relevance verdicts are uncalibrated" } else { "no floor.json; relevance verdicts are uncalibrated" }),
             Err(e) => {
                 line(&mut out, "store.floor", "FAIL", e.to_string());
                 fail = true;
@@ -192,11 +192,16 @@ pub fn run(root: &Root, o: &Opts) -> Result<(Vec<Line>, bool)> {
             Default::default()
         }
     };
-    if let Err(e) = crate::netclient::require_local(&[o.embed_url.clone().or(config.embed_url.clone()).as_deref(), o.rerank_url.clone().or(config.rerank_url.clone()).as_deref()], o.allow_remote_endpoints) {
-        line(&mut out, "endpoints", "FAIL", e);
-        fail = true;
-    }
+    let local_ok = match crate::netclient::require_local(&[o.embed_url.clone().or(config.embed_url.clone()).as_deref(), o.rerank_url.clone().or(config.rerank_url.clone()).as_deref()], o.allow_remote_endpoints) {
+        Ok(()) => true,
+        Err(e) => {
+            line(&mut out, "endpoints", "FAIL", format!("{e}; neither endpoint was contacted"));
+            fail = true;
+            false
+        }
+    };
     match o.embed_url.clone().or(config.embed_url.clone()) {
+        Some(url) if !local_ok => line(&mut out, "embed.endpoint", "UNVERIFIED", format!("{url}: not contacted")),
         Some(url) => {
             let e = Embedder::new(&url, config.embed_model.as_deref().unwrap_or(DEFAULT_MODEL), &config.query_instruct).for_queries();
             match e.probe() {
@@ -207,6 +212,7 @@ pub fn run(root: &Root, o: &Opts) -> Result<(Vec<Line>, bool)> {
         None => line(&mut out, "embed.endpoint", "NOT CONFIGURED", "no --embed-url and none recorded at ingest"),
     }
     match o.rerank_url.clone().or(config.rerank_url.clone()) {
+        Some(url) if !local_ok => line(&mut out, "rerank.endpoint", "UNVERIFIED", format!("{url}: not contacted")),
         Some(url) => {
             let (_, rep) = Reranker::new(&url).rerank("probe", &["one".into(), "two".into()]);
             if rep.failed { line(&mut out, "rerank.endpoint", "MISSING", format!("{url}: {}", rep.reason)) } else { line(&mut out, "rerank.endpoint", "OK", url) }

@@ -4,10 +4,11 @@ use std::sync::OnceLock;
 pub struct Hit {
     pub pattern: &'static str,
     pub line: usize,
+    pub end_line: usize,
 }
 
 const LINE_PATTERNS: &[(&str, &str)] = &[
-    ("pem-private-key", r"-----BEGIN [A-Z ]*PRIVATE KEY-----"),
+    ("pem-private-key", r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----"),
     ("base58-secret-key", r"\b[1-9A-HJ-NP-Za-km-z]{80,90}\b"),
     ("hex-private-key", r"\b0x[0-9a-fA-F]{64}\b"),
     ("sk-token", r"\bsk-[A-Za-z0-9_\-]{20,}\b"),
@@ -37,30 +38,30 @@ fn looks_like_seed_phrase(line: &str) -> bool {
 
 pub const MAX_PEM_LINES: usize = 100;
 
-pub fn withhold(text: &str) -> (String, usize) {
-    let flagged: std::collections::BTreeSet<usize> = scan(text).into_iter().map(|h| h.line).collect();
-    let mut kept: Vec<&str> = Vec::new();
-    let mut dropped = 0usize;
-    let mut pem_left = 0usize;
-    for (i, line) in text.lines().enumerate() {
-        if pem_left > 0 {
-            dropped += 1;
-            pem_left -= 1;
-            if line.contains("-----END ") {
-                pem_left = 0;
-            }
-            continue;
-        }
-        if flagged.contains(&(i + 1)) {
-            dropped += 1;
-            if line.contains("-----BEGIN ") {
-                pem_left = MAX_PEM_LINES;
-            }
-            continue;
-        }
-        kept.push(line);
+pub fn withheld_lines(text: &str) -> std::collections::BTreeSet<usize> {
+    let mut out = std::collections::BTreeSet::new();
+    for h in scan(text) {
+        out.extend(h.line..=h.end_line);
     }
-    (kept.join("\n"), dropped)
+    let lines: Vec<&str> = text.lines().collect();
+    let starts: Vec<usize> = out.iter().copied().filter(|n| lines.get(n - 1).map(|l| l.contains("-----BEGIN ")).unwrap_or(false)).collect();
+    for s in starts {
+        let mut n = s + 1;
+        while n <= lines.len() && n <= s + MAX_PEM_LINES {
+            out.insert(n);
+            if lines[n - 1].contains("-----END ") {
+                break;
+            }
+            n += 1;
+        }
+    }
+    out
+}
+
+pub fn withhold(text: &str) -> (String, usize) {
+    let drop = withheld_lines(text);
+    let kept: Vec<&str> = text.lines().enumerate().filter(|(i, _)| !drop.contains(&(i + 1))).map(|(_, l)| l).collect();
+    (kept.join("\n"), drop.len())
 }
 
 pub fn scan(text: &str) -> Vec<Hit> {
@@ -68,15 +69,17 @@ pub fn scan(text: &str) -> Vec<Hit> {
     for (i, line) in text.lines().enumerate() {
         for (name, re) in line_patterns() {
             if re.is_match(line) {
-                hits.push(Hit { pattern: name, line: i + 1 });
+                hits.push(Hit { pattern: name, line: i + 1, end_line: i + 1 });
             }
         }
         if looks_like_seed_phrase(line) {
-            hits.push(Hit { pattern: "seed-phrase", line: i + 1 });
+            hits.push(Hit { pattern: "seed-phrase", line: i + 1, end_line: i + 1 });
         }
     }
     for m in byte_array().find_iter(text) {
-        hits.push(Hit { pattern: "byte-array-key", line: text[..m.start()].matches('\n').count() + 1 });
+        let line = text[..m.start()].matches('\n').count() + 1;
+        let end_line = line + m.as_str().matches('\n').count();
+        hits.push(Hit { pattern: "byte-array-key", line, end_line });
     }
     hits.sort_by_key(|h| h.line);
     hits

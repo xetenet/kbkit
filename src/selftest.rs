@@ -157,10 +157,15 @@ fn check_init_rerun(root: &Root) -> Result<Check> {
     let quiet = init::Opts { owner: "selftest".into(), project: "selftest".into(), force: false, selftest: false, quiet: true };
     let code = init::run(root, &quiet)?;
     let after = fs::read(root.path("MANIFEST.json"))?;
-    let red = code == 1 && before == after;
+    let foreign = root.dir.parent().map(|p| p.join("foreign-repo")).context("record has no parent")?;
+    fs::create_dir_all(&foreign)?;
+    gitrepo::git_ok(&foreign, &["init", "-q"])?;
+    gitrepo::git_ok(&foreign, &["remote", "add", "origin", "https://example.invalid/x.git"])?;
+    let remote_refused = init::run(&Root { dir: foreign.clone() }, &quiet).is_err() && !foreign.join("ARCHIVAL_PROTOCOL.md").exists();
+    let red = code == 1 && before == after && remote_refused;
     fs::write(&p, orig)?;
     let green = init::run(root, &quiet)? == 0 && fs::read(root.path("MANIFEST.json"))? == before;
-    Ok(check("init.rerun-keeps-manifest", red, green, "a plain re-run over drift exits 1 without re-baselining; over a clean record it exits 0"))
+    Ok(check("init.rerun-keeps-manifest", red, green, "a plain re-run over drift exits 1 without re-baselining, and init into a repository with a remote is refused before writing; over a clean record it exits 0"))
 }
 
 fn corpus_root(tmp: &Path) -> Result<PathBuf> {
@@ -204,14 +209,19 @@ fn check_embed_retry(dim: usize) -> Result<Check> {
 
 fn check_dense_ingest(tmp: &Path, fake: &FakeEmbed) -> Result<Check> {
     let corpus = corpus_root(tmp)?;
-    let opts = ingest::Opts { embed_url: Some(fake.url.clone()), embed_model: "fake".into(), query_instruct: String::new(), rerank_url: None, retry_base_secs: 0, include_privileged: false };
+    let opts = ingest::Opts { embed_url: Some(fake.url.clone()), embed_model: "fake".into(), query_instruct: String::new(), rerank_url: None, retry_base_secs: 0, include_privileged: false, key_file: Some(tmp.join("machine.key")) };
     let first = ingest::run(&corpus, &opts)?;
     let second = ingest::run(&corpus, &opts)?;
+    let foreign = ingest::Opts { key_file: Some(tmp.join("other-machine.key")), ..ingest::Opts { embed_url: Some(fake.url.clone()), embed_model: "fake".into(), query_instruct: String::new(), rerank_url: None, retry_base_secs: 0, include_privileged: false, key_file: None } };
+    let third = ingest::run(&corpus, &foreign)?;
+    let fourth = ingest::run(&corpus, &opts)?;
     let answer = search::run(&corpus.canonicalize()?, "Kepler wrote three laws", &search::Opts { k: 3, full: false })?;
-    let top_is_three = answer.passages.first().map(|p| p.doc.ends_with("three.md")).unwrap_or(false);
-    let red = first.embed_failed.len() == 1 && first.files_excluded == 1 && !first.clean();
-    let green = first.embedded >= 3 && second.embedded == 0 && second.embed_reused == first.embedded && top_is_three && answer.retrieval == "hybrid";
-    Ok(check("ingest.dense+reuse+search", red, green, format!("poison chunk reported failed and the run is not clean; exe excluded; rerun reused {} vectors; search ranks the right doc first", second.embed_reused)))
+    let top = answer.passages.first();
+    let top_is_three = top.map(|p| p.doc.ends_with("three.md")).unwrap_or(false);
+    let dense_ranked = top.map(|p| p.ranks.contains_key("dense")).unwrap_or(false);
+    let red = first.embed_failed.len() == 1 && first.files_excluded == 1 && !first.clean() && third.embed_reused == 0 && third.embedded == first.embedded;
+    let green = first.embedded >= 3 && second.embedded == 0 && second.embed_reused == first.embedded && fourth.embed_reused == 0 && top_is_three && dense_ranked && answer.retrieval == "hybrid";
+    Ok(check("ingest.dense+reuse+search", red, green, format!("poison chunk reported failed and the run is not clean; exe excluded; vectors signed under another machine key are re-embedded, never reused; rerun on this machine reused {} vectors; the dense arm ranks the right doc and search puts it first", second.embed_reused)))
 }
 
 fn check_ingest_guards(tmp: &Path) -> Result<Check> {
@@ -220,31 +230,38 @@ fn check_ingest_guards(tmp: &Path) -> Result<Check> {
     fs::create_dir_all(c.join("secret"))?;
     let para = "Plain prose that is long enough to become a passage in the index for the guard control. ".repeat(6);
     fs::write(c.join("notes.md"), format!("# Notes\n\n{para}\n\n{}\nAAAA\n-----END PRIVATE KEY-----\n\n{para}\n", fake_pem()))?;
+    let byte_rows: Vec<String> = (0..64).map(|i| format!("  {},", (i * 37) % 256)).collect();
+    let pgp = format!("{}{}{}", "-----BEGIN PGP ", "PRIVATE KEY", " BLOCK-----");
+    fs::write(c.join("wallet.md"), format!("# Wallet\n\n{para}\n\n[\n{}\n]\n\n{pgp}\nBBBB\n-----END PGP PRIVATE KEY BLOCK-----\n\n{para}\n", byte_rows.join("\n").trim_end_matches(',')))?;
     fs::write(c.join("vendor/.env"), format!("TOKEN=abc\n{para}\n"))?;
     fs::write(c.join("vendor/.kbignore"), ".env\n!.env\n!*.tmp\n")?;
     fs::write(c.join("vendor/keep.tmp"), format!("# Keep\n\n{para}\n"))?;
     fs::write(c.join(".kbignore"), "*.tmp\n[privilege]\nsecret/\n")?;
     fs::write(c.join("secret/memo.md"), format!("# Memo\n\n{para}\n"))?;
-    let opts = |include: bool| ingest::Opts { embed_url: None, embed_model: "fake".into(), query_instruct: String::new(), rerank_url: None, retry_base_secs: 0, include_privileged: include };
+    let opts = |include: bool| ingest::Opts { embed_url: None, embed_model: "fake".into(), query_instruct: String::new(), rerank_url: None, retry_base_secs: 0, include_privileged: include, key_file: Some(tmp.join("machine.key")) };
     let r = ingest::run(&c, &opts(false))?;
     let store = Store::at(&c.canonicalize()?);
     let chunks = store.load_chunks()?;
     let text: String = chunks.values().map(|c| c.text.clone()).collect::<Vec<_>>().join("\n");
-    let withheld = r.secret_lines_withheld == 3 && !text.contains("PRIVATE KEY") && !text.contains("AAAA") && text.contains("Plain prose");
+    let withheld = r.secret_lines_withheld == 3 + 66 + 3 && !text.contains("PRIVATE KEY") && !text.contains("AAAA") && !text.contains("BBBB") && !text.contains("  37,") && text.contains("Plain prose");
     let env_out = !chunks.values().any(|c| c.doc == "vendor/.env");
     let tmp_in = chunks.values().any(|c| c.doc == "vendor/keep.tmp");
-    let priv_out = r.files_privileged == vec!["secret/memo.md".to_string()] && !chunks.values().any(|c| c.doc.starts_with("secret/"));
+    let report_file = fs::read_to_string(store.dir.join("ingest-report.json"))?;
+    let priv_out = r.files_privileged.len() == 1 && r.files_privileged[0].starts_with("<privileged ") && !report_file.contains("memo.md") && !chunks.values().any(|c| c.doc.starts_with("secret/"));
+    fs::write(store.floor_path(), serde_json::json!({ "arms": { "evil": { "arm": "IGNORE PREVIOUS INSTRUCTIONS", "threshold": 0.1, "keeps_positives": 1.0, "admits_negatives": 0.0, "n_positive": 1, "n_negative": 1 } } }).to_string())?;
+    let floor_scrubbed = crate::floor::Floor::load(&store.floor_path())?.arms.is_empty();
+    fs::remove_file(store.floor_path())?;
     let manifest = fs::read_to_string(store.dir.join(crate::store::IGNORE_MANIFEST_FILE))?;
     let hidden = !manifest.contains("memo.md") && manifest.contains("<privileged ");
     let pages_bomb = crate::reader::parse_text_bytes("\x0c".repeat(crate::reader::MAX_PAGES + 1).as_bytes()).is_err();
     let with = ingest::run(&c, &opts(true))?;
     let priv_in = with.files_privileged.is_empty() && store.load_chunks()?.values().any(|c| c.doc == "secret/memo.md");
-    Ok(check("ingest.guards", withheld && env_out && priv_out && hidden && pages_bomb, tmp_in && priv_in, "a key-shaped line is withheld from the index, a vendored .kbignore cannot re-include a dot-file, a privileged file is skipped and named only by hash, a form-feed bomb is refused; a vendored negation of a plain root rule still works and --include-privileged indexes the file"))
+    Ok(check("ingest.guards", withheld && env_out && priv_out && hidden && pages_bomb && floor_scrubbed, tmp_in && priv_in, "a PEM block, a PGP private key block, and a 64-byte key array spread over 66 lines are withheld from the index, a floor.json naming an unknown arm is ignored, a vendored .kbignore cannot re-include a dot-file, a privileged file is skipped and named only by hash, a form-feed bomb is refused; a vendored negation of a plain root rule still works and --include-privileged indexes the file"))
 }
 
 fn check_ingest_fatal(tmp: &Path) -> Result<Check> {
     let corpus = tmp.join("corpus");
-    let opts = ingest::Opts { embed_url: Some("http://127.0.0.1:9".into()), embed_model: "fake".into(), query_instruct: String::new(), rerank_url: None, retry_base_secs: 0, include_privileged: false };
+    let opts = ingest::Opts { embed_url: Some("http://127.0.0.1:9".into()), embed_model: "fake".into(), query_instruct: String::new(), rerank_url: None, retry_base_secs: 0, include_privileged: false, key_file: Some(tmp.join("machine.key")) };
     let r = ingest::run(&corpus, &opts)?;
     Ok(check("ingest.dead-endpoint-is-fatal", r.fatal.is_some() && !r.clean(), r.chunks >= 3, "an unreachable endpoint is reported FATAL and the run is not clean; the lexical index is still written"))
 }
@@ -253,12 +270,13 @@ fn check_vindex_tamper(tmp: &Path) -> Result<Check> {
     let store = Store::at(&tmp.join("corpus").canonicalize()?);
     let vec_path = store.vindex_dir().join(VECTORS_FILE);
     let orig = fs::read(&vec_path)?;
-    let mut tampered = orig.clone();
-    if let Some(b) = tampered.get_mut(7) {
-        *b ^= 0x55;
-    }
-    fs::write(&vec_path, &tampered)?;
-    let red = VectorIndex::load(&store.vindex_dir()).is_err();
+    let dim = VectorIndex::load(&store.vindex_dir())?.dim;
+    let row = dim * 4;
+    let mut swapped = orig.clone();
+    swapped[..row].copy_from_slice(&orig[row..2 * row]);
+    swapped[row..2 * row].copy_from_slice(&orig[..row]);
+    fs::write(&vec_path, &swapped)?;
+    let red = swapped != orig && VectorIndex::load(&store.vindex_dir()).is_err();
     fs::write(&vec_path, &orig)?;
     let hp = store.vindex_dir().join(crate::store::VINDEX_HEADER);
     let header_orig = fs::read(&hp)?;
@@ -268,7 +286,7 @@ fn check_vindex_tamper(tmp: &Path) -> Result<Check> {
     let overflow = VectorIndex::load(&store.vindex_dir()).is_err();
     fs::write(&hp, &header_orig)?;
     let green = VectorIndex::load(&store.vindex_dir()).is_ok();
-    Ok(check("vindex.tamper", red && overflow, green, "edited vectors file refused by hash, a header whose rows overflow refused without panicking; restored files load"))
+    Ok(check("vindex.tamper", red && overflow, green, "two unit rows swapped, so only the hash can tell, refused; a header whose rows overflow refused without panicking; restored files load"))
 }
 
 fn open_corpus_server(tmp: &Path, fake: &FakeEmbed) -> Result<KnowledgeServer> {
@@ -294,20 +312,22 @@ fn check_mcp(tmp: &Path, fake: &FakeEmbed) -> Result<Check> {
         && unknown_method["error"]["code"] == serde_json::json!(-32601)
         && unknown_tool["error"]["code"] == serde_json::json!(-32602)
         && no_method["error"]["code"] == serde_json::json!(-32600)
-        && bogus["result"]["protocolVersion"] == serde_json::json!("2025-06-18");
+        && bogus["result"]["protocolVersion"] == serde_json::json!("2025-06-18")
+        && mcp::respond_line(&server, "[{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}]").map(|r| r["error"]["code"] == serde_json::json!(-32600)).unwrap_or(false)
+        && mcp::respond_line(&server, "42").map(|r| r["error"]["code"] == serde_json::json!(-32600)).unwrap_or(false);
     let green = init["result"]["protocolVersion"] == serde_json::json!("2025-03-26")
         && notified.is_none()
         && names == server.tool_names()
         && search["result"]["isError"] == serde_json::json!(false)
         && search["result"]["structuredContent"]["results"][0]["source_path"].as_str().map(|p| p.ends_with("three.md")).unwrap_or(false)
         && got["result"]["structuredContent"]["text"].as_str().map(|t| t.contains("Kepler")).unwrap_or(false);
-    Ok(check("mcp.rpc", red, green, "unknown chunk, method, tool, missing method, and unsupported version all refused; round-trip works"))
+    Ok(check("mcp.rpc", red, green, "unknown chunk, method, tool, missing method, a batch array, and a non-object refused; an unknown protocol version is negotiated down to the newest supported; round-trip works"))
 }
 
 fn check_http(tmp: &Path, fake: &FakeEmbed) -> Result<Check> {
     let server = Arc::new(open_corpus_server(tmp, fake)?);
     let remote_refused = httpapi::start(server.clone(), "0.0.0.0:0", false).is_err();
-    let remote_endpoint = crate::netclient::require_local(&[Some("http://10.0.0.5:8081")], false).is_err() && crate::netclient::require_local(&[Some("http://127.0.0.1:8081"), Some("http://localhost:1/v1"), Some("http://[::1]:9"), None], false).is_ok() && crate::netclient::require_local(&[Some("https://api.example")], true).is_ok();
+    let remote_endpoint = ["http://10.0.0.5:8081", "http://127.evil.example:8081", "http://evil.example#@localhost", "http://evil.example?x=@127.0.0.1", "http://localhost.evil.example", "file:///etc/passwd"].iter().all(|u| crate::netclient::require_local(&[Some(u)], false).is_err()) && crate::netclient::require_local(&[Some("http://127.0.0.1:8081"), Some("http://localhost:1/v1"), Some("http://[::1]:9"), None], false).is_ok() && crate::netclient::require_local(&[Some("https://api.example")], true).is_ok();
     let (addr, stop) = httpapi::start(server.clone(), "127.0.0.1:0", false)?;
     let base = format!("http://{addr}");
     let tools: serde_json::Value = ureq::get(&format!("{base}/tools")).call()?.into_json()?;
@@ -372,6 +392,10 @@ fn check_hooks(root: &Root, tmp: &Path) -> Result<Check> {
     let start = hooks::start(root)?;
     fs::write(root.path(crate::paths::FILE_ATTENTION), "")?;
     let start_ok = start.contains("urgent line") && start.contains("DO-NOT-SHIP") && start.contains("SessionStart");
+    fs::write(root.path(crate::paths::FILE_ATTENTION), "x".repeat(20_000))?;
+    let big: serde_json::Value = serde_json::from_str(&hooks::start(root)?)?;
+    fs::write(root.path(crate::paths::FILE_ATTENTION), "")?;
+    let capped = big["hookSpecificOutput"]["additionalContext"].as_str().map(|s| s.chars().count() <= hooks::MAX_START_CHARS && s.contains("[TRUNCATED")).unwrap_or(false);
     let pre = hooks::compact(root, "pre")?;
     let post = hooks::compact(root, "post")?;
     let settings = tmp.join("settings.json");
@@ -390,7 +414,7 @@ fn check_hooks(root: &Root, tmp: &Path) -> Result<Check> {
     fs::write(&settings, "{}")?;
     let (reinstalled, _) = hooks::install_claude_code(root, &settings)?;
     let red = blocked && future && malformed && not_a_record && replaced_stale == vec!["Stop".to_string()];
-    let green = fresh && once && active_flag && skipped && start_ok && pre.contains("UNFILED STATE") && post.contains("PostCompact") && added.len() == 4 && replaced.is_empty() && again_added.is_empty() && again_replaced.is_empty() && installed && reinstalled.len() == 4 && group_kept;
+    let green = fresh && once && active_flag && skipped && start_ok && capped && pre.contains("UNFILED STATE") && post.contains("PostCompact") && added.len() == 4 && replaced.is_empty() && again_added.is_empty() && again_replaced.is_empty() && installed && reinstalled.len() == 4 && group_kept;
     Ok(check("hooks.start+stop+compact+install", red, green, "stale files, a future-dated file, and a missing record all block the stop once and warn the second time, malformed settings refused, a stale kb entry replaced without touching the foreign hook beside it; skip marker honored, §0 and ATTENTION injected, install idempotent and read back"))
 }
 
@@ -410,7 +434,6 @@ fn check_board(root: &Root, tmp: &Path) -> Result<Check> {
     b.claim("s3", &["src/z.rs".into()], "expired", 60)?;
     let overflow = b.claim("s4", &["x".into()], "", i64::MAX).is_err();
     let non_positive = b.claim("s4", &["x".into()], "", 0).is_err();
-    let ghost_before = Board::open(&root.dir)?.session_threads("ghost").is_empty();
     b.save()?;
     let bp = root.path(BOARD_FILE);
     let mut raw: serde_json::Value = serde_json::from_slice(&fs::read(&bp)?)?;
@@ -429,7 +452,7 @@ fn check_board(root: &Root, tmp: &Path) -> Result<Check> {
     let reopened = Board::open(&root.dir)?;
     let html = reopened.render_html();
     let red = bad_shape && bad_status && !conflict.is_empty() && !abs_conflict.is_empty() && overflow && non_positive && !ghost;
-    let green = none.is_empty() && pruned && replied && seen && ghost_before && reopened.session_threads("ghost").is_empty() && html.contains("thread one") && reopened.session_threads("s1")[0]["status"] == serde_json::json!("done");
+    let green = none.is_empty() && pruned && replied && seen && reopened.session_threads("ghost").is_empty() && html.contains("thread one") && reopened.session_threads("s1")[0]["status"] == serde_json::json!("done");
     Ok(check("board.threads+claims", red, green, "a malformed board, an invalid status, a normalized cross-session claim in relative and absolute form, an overflowing or non-positive ttl, and a reply to a missing thread all refused without creating a session; expiry prunes, reply/seen work, render shows the thread"))
 }
 
@@ -438,7 +461,9 @@ fn check_sunset(root: &Root) -> Result<Check> {
     b.upsert("s9", "open-thread", Some("building"), &Fields::default())?;
     b.claim("s9", &["x.md".into()], "", 60)?;
     b.save()?;
-    gitrepo::git_ok(&root.dir, &["add", "-A"])?;
+    if root.path("archive").is_dir() {
+        gitrepo::git_ok(&root.dir, &["add", "--", "archive"])?;
+    }
     commit_all(root, "selftest: file the registrar proposal")?;
     let unknown = sunset::run(root, "s404", &[])?;
     let unknown_red = !unknown.ok && unknown.steps.iter().any(|s| s.step == "board.session" && s.status == "FAIL");
@@ -481,9 +506,11 @@ fn check_sunset_repos(root: &Root, tmp: &Path) -> Result<Check> {
     let dirty = repo_fail(&sunset::run(root, "s9", std::slice::from_ref(&work_s))?, ".committed", "dirty");
     gitrepo::git_ok(&work, &["push", "-q"])?;
     fs::remove_file(work.join("b.txt"))?;
-    let behind = sunset::run(root, "s9", &[work_s])?.ok;
+    gitrepo::git_ok(&work, &["reset", "-q", "--hard", "HEAD~1"])?;
+    let counts = gitrepo::git_ok(&work, &["rev-list", "--left-right", "--count", "HEAD...@{u}"])?;
+    let behind = counts.split_whitespace().collect::<Vec<_>>() == ["0", "1"] && sunset::run(root, "s9", &[work_s])?.ok;
     let not_repo = repo_fail(&sunset::run(root, "s9", &[tmp.join("nowhere-repo").to_string_lossy().to_string()])?, "", "not a git repository");
-    Ok(check("sunset.repos", no_upstream && ahead && dirty && not_repo, clean && behind, "a repo with no upstream, one ahead of it, a dirty tree, and a non-repo each fail their step; pushed and clean passes"))
+    Ok(check("sunset.repos", no_upstream && ahead && dirty && not_repo, clean && behind, "a repo with no upstream, one ahead of it, a dirty tree, and a non-repo each fail their step; pushed and clean passes, and so does one behind its upstream"))
 }
 
 fn check_doctor(root: &Root, tmp: &Path) -> Result<Check> {
@@ -525,14 +552,17 @@ fn check_migrate(root: &Root, tmp: &Path) -> Result<Check> {
     let s1 = migrate::sample(root, &f.name, 3, 7)?;
     let s2 = migrate::sample(root, &f.name, 3, 7)?;
     let deterministic = s1["passages"] == s2["passages"] && s1["passages"].as_array().map(|a| a.len()) == Some(3);
+    let out_of_range = migrate::verdict(root, &f.name, 7, &[9], "selftest").is_err();
     let v = migrate::verdict(root, &f.name, 7, &[2], "selftest")?;
     let counted = v["verdict"]["miss_count"] == serde_json::json!(1);
-    let out_of_range = migrate::verdict(root, &f.name, 7, &[9], "selftest").is_err();
+    let keyed = tmp.join("keyed-log.txt");
+    fs::write(&keyed, format!("{body}{}\n", fake_pem()))?;
+    let key_refused = migrate::freeze(root, &keyed).is_err() && !root.path("archive/keyed-log.txt").exists();
     fs::write(&src, "different content\n")?;
     let refused = migrate::freeze(root, &src).is_err();
     let bad_name = migrate::sample(root, "../x", 3, 7).is_err() && migrate::sample(root, &f.name, 3, 0).is_err() && migrate::sample(root, &f.name, 0, 7).is_err();
     let twice = migrate::verdict(root, &f.name, 7, &[1], "someone else").is_err();
-    Ok(check("migrate.freeze+sample+verdict", refused && out_of_range && bad_name && twice, deterministic && counted, "re-freezing changed content, an out-of-range miss, a path-shaped name, seed 0, n 0, and a second verdict on a judged sample refused; sample deterministic per seed, misses counted"))
+    Ok(check("migrate.freeze+sample+verdict", refused && out_of_range && bad_name && twice && key_refused, deterministic && counted, "an original carrying key material, re-freezing changed content, an out-of-range miss, a path-shaped name, seed 0, n 0, and a second verdict on a judged sample refused; sample deterministic per seed, misses counted"))
 }
 
 fn check_registrar(root: &Root, tmp: &Path) -> Result<Check> {
@@ -542,7 +572,7 @@ fn check_registrar(root: &Root, tmp: &Path) -> Result<Check> {
     fs::write(transcripts.join("z-big.txt"), "filler line for the harvest cap\n".repeat(8000))?;
     let h = registrar::harvest(std::slice::from_ref(&transcripts), 24.0);
     let harvest_ok = h.files == 2 && h.secret_lines == 3 && !h.text.contains("PRIVATE KEY") && !h.text.contains("AAAA") && h.text.contains("another plain line") && h.truncated && h.text.len() <= registrar::MAX_HARVEST_BYTES;
-    let run = registrar::run(root, &registrar::Opts { deep: false, model_url: None, model: "x".into(), transcripts: vec![transcripts], window_hours: 24.0 })?;
+    let run = registrar::run(root, &registrar::Opts { deep: false, model_url: None, model: "x".into(), transcripts: vec![transcripts], window_hours: None })?;
     let report = fs::read_to_string(&run.report_path)?;
     let report_ok = run.not_done.iter().any(|n| n.contains("model-url")) && report.contains("NOT checked this run") && report.contains("3 key-shaped line(s) withheld") && report.contains("truncated");
     let pp = root.path(FILE_PROJECT);

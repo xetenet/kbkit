@@ -21,7 +21,7 @@ Every session that produces a fact worth remembering (a decision, a finding, a d
 1. **File 1 first.** Find the `§` section the fact belongs to. Use the index if unsure. Add a dated bullet in the right subsection at the same level of detail as its neighbors. Never append a dated block to the bottom of the file. If no section fits, create one and index it in the same edit.
 2. **File 2 only if cross-cutting**: a security finding, an {{OWNER}}-attributed decision, a launch-readiness change, or anything touching a theme that spans projects. Cite the `§` you just wrote.
 3. **Index only for a genuinely new concept.** Most updates fold into an existing entry. Any content change to file 1 or file 2 must be reflected in the index in the same edit if it introduced a new concept, section, or incident.
-4. **Lineage when the bar is met**: the fact changed money-path behavior, set architecture or protocol direction, reversed a prior belief, created standing infrastructure or a standing rule, or {{OWNER}} called it a turning point. Append-mostly. Supersede with a dated addendum, never rewrite a chain.
+4. **Lineage when the bar is met**: the fact changed behavior on a critical path (money, safety, or the integrity of data), set architecture or protocol direction, reversed a prior belief, created standing infrastructure or a standing rule, or {{OWNER}} called it a turning point. Append-mostly. Supersede with a dated addendum, never rewrite a chain.
 5. **Commit** (see §3). This is what makes the day rewindable.
 
 Rules that apply to every entry:

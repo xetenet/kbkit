@@ -26,6 +26,7 @@ pub struct Opts {
     pub rerank_url: Option<String>,
     pub retry_base_secs: u64,
     pub include_privileged: bool,
+    pub key_file: Option<std::path::PathBuf>,
 }
 
 #[derive(Default, Serialize)]
@@ -38,6 +39,7 @@ pub struct Report {
     pub files_too_large: Vec<String>,
     pub files_empty: Vec<String>,
     pub files_privileged: Vec<String>,
+    pub symlinks_skipped: Vec<String>,
     pub secret_lines_withheld: usize,
     pub docs: usize,
     pub docs_unchanged: usize,
@@ -59,12 +61,12 @@ pub struct Report {
 
 fn withhold_secrets(raw: Vec<u8>) -> (Vec<u8>, usize) {
     let text = String::from_utf8_lossy(&raw);
-    let (kept, dropped) = secrets::withhold(&text);
-    if dropped == 0 {
-        (raw, 0)
-    } else {
-        (kept.into_bytes(), dropped)
+    let drop = secrets::withheld_lines(&text);
+    if drop.is_empty() {
+        return (raw, 0);
     }
+    let kept: Vec<&[u8]> = raw.split(|&b| b == b'\n').enumerate().filter(|(i, _)| !drop.contains(&(i + 1))).map(|(_, l)| l).collect();
+    (kept.join(&b'\n'), drop.len())
 }
 
 impl Report {
@@ -97,6 +99,7 @@ pub fn run(root: &Path, opts: &Opts) -> Result<Report> {
                     let rel = to_slash(e.path().strip_prefix(&root).unwrap_or(e.path()));
                     candidates.push((rel, e.path().to_path_buf()));
                 }
+                Ok(e) if e.file_type().is_symlink() => report.symlinks_skipped.push(to_slash(e.path().strip_prefix(&root).unwrap_or(e.path()))),
                 Ok(_) => {}
                 Err(e) => report.files_unreadable.push(format!("{}: {e}", e.path().map(display_path).unwrap_or_default())),
             }
@@ -113,7 +116,7 @@ pub fn run(root: &Path, opts: &Opts) -> Result<Report> {
         let d = rules.decide(&rel, false);
         if d.excluded && d.kind.as_deref() == Some(PRIVILEGE) {
             if !opts.include_privileged {
-                report.files_privileged.push(rel.clone());
+                report.files_privileged.push(format!("<privileged {}>", &digest_text(&rel)[..16]));
                 continue;
             }
         } else if d.excluded {
@@ -191,10 +194,12 @@ pub fn run(root: &Path, opts: &Opts) -> Result<Report> {
             let mut embedder = Embedder::new(url, &opts.embed_model, &opts.query_instruct);
             embedder.retry_base_secs = opts.retry_base_secs;
             match embedder.probe() {
-                Err(e) => report.fatal = Some(format!("dense arm: {e}; nothing was embedded and no index file was touched")),
+                Err(e) => report.fatal = Some(format!("dense arm: {e}; nothing was embedded and the dense index was left as it was; the lexical index, chunks, and document records were rewritten")),
                 Ok(dim) => {
                     report.embed_dim = Some(dim);
                     let cfg_hash = config.embed_config_hash();
+                    let key_path = opts.key_file.clone().or_else(crate::machinekey::default_path).context("no place for the machine key: set APPDATA, XDG_CONFIG_HOME, or HOME")?;
+                    let key = crate::machinekey::load_or_create(&key_path)?;
                     let mut vi = if store.vindex_exists() {
                         match VectorIndex::load(&store.vindex_dir()) {
                             Ok(v) if v.dim == dim => v,
@@ -217,7 +222,7 @@ pub fn run(root: &Path, opts: &Opts) -> Result<Report> {
                     }
                     let mut todo: Vec<(String, String, String)> = Vec::new();
                     for (cid, c) in &chunks {
-                        let sig = embed_signature(&cfg_hash, &digest_text(&c.text));
+                        let sig = embed_signature(&key, &cfg_hash, &digest_text(&c.text));
                         if vi.signature(cid) == Some(sig.as_str()) {
                             report.embed_reused += 1;
                         } else {
@@ -276,7 +281,7 @@ pub fn run(root: &Path, opts: &Opts) -> Result<Report> {
         log.append("ingest", &serde_json::json!({ "path": e, "chunks": 0 }), &cfg_hash)?;
     }
     for p in &report.files_privileged {
-        log.append("ingest", &serde_json::json!({ "path": format!("<privileged {}>", &digest_text(p)[..16]), "privileged": true, "skipped": true }), &cfg_hash)?;
+        log.append("ingest", &serde_json::json!({ "path": p, "privileged": true, "skipped": true }), &cfg_hash)?;
     }
     for (path, d) in &docs {
         log.append("ingest", &serde_json::json!({ "path": path, "doc_id": d.id, "hash": d.hash, "chunks": d.chunk_ids.len(), "withheld_lines": d.withheld_lines }), &cfg_hash)?;
@@ -302,17 +307,20 @@ pub fn print(r: &Report) {
     println!("  log        {} entries, root {}", r.log_entries, &r.log_root[..16.min(r.log_root.len())]);
     for (doc, ws) in r.doc_warnings.iter().take(20) {
         for w in ws {
-            println!("  warning    {doc}: {}", w.split(':').next().unwrap_or(w));
+            println!("  warning    {}: {}", crate::paths::printable_line(doc), crate::paths::printable_line(w.split(':').next().unwrap_or(w)));
         }
     }
     for u in r.files_unreadable.iter().take(20) {
-        println!("  unreadable {u}");
+        println!("  unreadable {}", crate::paths::printable_line(u));
     }
     for p in &r.scope_rule_problems {
-        println!("  rule       {p}");
+        println!("  rule       {}", crate::paths::printable_line(p));
     }
     for f in r.embed_failed.iter().take(20) {
-        println!("  embed-fail {f}");
+        println!("  embed-fail {}", crate::paths::printable_line(f));
+    }
+    for l in r.symlinks_skipped.iter().take(20) {
+        println!("  symlink    {} (not followed, not read)", crate::paths::printable_line(l));
     }
     if let Some(f) = &r.fatal {
         println!("  FATAL      {f}");

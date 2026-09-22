@@ -4,8 +4,8 @@ Three artifacts, one downloads page, every file hashed. The source-manifest hash
 
 ## Before cutting
 
-- `cargo clippy --all-targets` clean, `cargo test` green, `kb selftest` PASS on Windows and on the Linux artifact.
-- The version in `Cargo.toml` is the version being cut, the working tree is clean, and HEAD carries the tag `v<version>`. Both scripts refuse a dirty tree, a checkout that is not a git repository, and a compiler other than the pinned one, before building. An untagged HEAD is recorded as `untagged-<hash>` in the manifest rather than refused; the macOS script then refuses to run unless its checkout carries the same tag the Windows build recorded.
+- `cargo clippy --all-targets` clean, `cargo test` green, `cargo audit` reporting no advisories, `kb selftest` PASS on Windows and on the Linux artifact.
+- The version in `Cargo.toml` is the version being cut, the working tree is clean, and HEAD carries the tag `v<version>`. Every script refuses a dirty tree, a checkout that is not a git repository, and a compiler other than the pinned one, before building; the Windows script also refuses a non-MSVC host toolchain. Each build maps the build user's home directory out of the binary and refuses to package a binary that still names that user. An untagged HEAD is recorded as `untagged-<hash>` in the manifest rather than refused; the macOS script then refuses to run unless its checkout carries the same tag the Windows build recorded.
 
 ## Windows and Linux, from the Windows build machine
 
@@ -23,8 +23,8 @@ Over ssh the login keychain is locked and `security find-identity` shows only wh
 
 Then:
 
-1. Check out the same release commit, clean, with the tag present. When the Mac has no access to the repository, carry it over as a bundle: `git bundle create kbkit.bundle v<version>` on the build machine includes the tag, and `git clone kbkit.bundle` on the Mac keeps it.
-2. Copy `packaging/dist/<version>/` from the Windows build machine into the checkout. A user must be logged in at the Mac, because Finder lays out the dmg window; the script refuses to run without Finder. The script refuses to run without its `SHA256SUMS`, verifies the copied Windows and Linux artifacts against it, and checks that the Windows build's tag and source-manifest hash equal the ones computed on the Mac, which proves both machines built the same commit.
+1. Check out the same release commit, clean, with the tag present. When the Mac has no access to the repository, carry it over as a bundle: `git bundle create kbkit.bundle <branch> v<version>` on the build machine carries the branch and the tag, and `git clone -b <branch> kbkit.bundle` followed by `git checkout v<version>` on the Mac gives the tagged commit.
+2. Copy `packaging/dist/<version>/` from the Windows build machine into the checkout. A user must be logged in at the Mac, because Finder lays out the dmg window; the script refuses to run without Finder. The script refuses to run without its `SHA256SUMS`, verifies the copied Windows and Linux artifacts against it, and checks that the Windows build's tag and source-manifest hash equal the ones computed on the Mac, which shows both machines built the same source under the same tag.
 3. Run:
 
 ```
@@ -43,11 +43,11 @@ The script builds with the pinned toolchain, signs the binary with the hardened 
 
 To change the window picture, edit `packaging/dmg/make_background.swift` and run `swift packaging/dmg/make_background.swift packaging/dmg/dmg-background.png <fonts-dir>` on a Mac, where the fonts directory holds `SourceSerif4-Variable.ttf` and `Inter-Variable.ttf`. The picture is 1200 by 800 at 144 dpi, which Finder places as the 600 by 400 window.
 
-Uninstall: `sudo rm -r /opt/kbkit /etc/paths.d/kbkit`, `sudo pkgutil --forget com.xetenet.kbkit`.
-
 4. Copy the merged `packaging/dist/<version>/` to wherever the downloads page is served; the page links each artifact by name in the same directory.
 
 ## Notes
 
 - The Linux binary is linked against the glibc of the WSL Ubuntu that built it; it runs on distributions with that glibc or newer. A static musl build is a possible later target.
 - `downloads.py` refuses to write a page while the Windows or Linux artifact is missing unless `ALLOW_PARTIAL=1` is set.
+- Uninstall on macOS: `sudo rm -r /opt/kbkit /etc/paths.d/kbkit`, then `sudo pkgutil --forget com.xetenet.kbkit`.
+- The Linux tarball records its files as owned by root with fixed modes and a zero timestamp, so nothing about the build machine's accounts travels with it.

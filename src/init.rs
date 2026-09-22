@@ -28,7 +28,17 @@ pub fn write_record(root: &Root, owner: &str, project: &str, force: bool) -> Res
         if p.exists() && !(force && is_rule) {
             continue;
         }
-        fs::write(&p, render(t.body, &vars)).with_context(|| format!("write {}", p.display()))?;
+        let body = render(t.body, &vars);
+        if p.exists() {
+            let old = fs::read(&p)?;
+            if old != body.as_bytes() {
+                let keep = p.with_file_name(format!("{}.before-force-{}", t.path.rsplit('/').next().unwrap_or(t.path), today()));
+                if !keep.exists() {
+                    fs::write(&keep, &old)?;
+                }
+            }
+        }
+        crate::paths::atomic_write(&p, body.as_bytes()).with_context(|| format!("write {}", p.display()))?;
         if t.executable {
             gitrepo::set_executable(&p)?;
         }
@@ -89,6 +99,14 @@ fn refuse_foreign(root: &Root, force: bool) -> Result<()> {
         if !hp.is_empty() && hp != ".githooks" && !force {
             bail!("{} is already a git repository with core.hooksPath = {hp}; kb init would rewire its hooks. Pass --force to accept that", display_path(&root.dir));
         }
+        let remotes = gitrepo::remotes(&root.dir).unwrap_or_default();
+        if !remotes.is_empty() {
+            bail!("{} is a git repository with remote(s) {}; a record never has a remote. Initialise the record in its own directory", display_path(&root.dir), remotes.join(", "));
+        }
+        let live_hooks: Vec<String> = fs::read_dir(root.path(".git/hooks")).map(|rd| rd.flatten().map(|e| e.file_name().to_string_lossy().to_string()).filter(|n| !n.ends_with(".sample")).collect()).unwrap_or_default();
+        if !live_hooks.is_empty() && hp != ".githooks" && !force {
+            bail!("{} has active hooks in .git/hooks ({}); kb init points git at .githooks and they would stop running. Pass --force to accept that", display_path(&root.dir), live_hooks.join(", "));
+        }
     }
     Ok(())
 }
@@ -107,7 +125,8 @@ pub fn run(root: &Root, o: &Opts) -> Result<i32> {
     if gitrepo::available() {
         gitrepo::init(&root.dir)?;
         gitrepo::stage_executable(&root.dir, &HOOK_FILES)?;
-        say("git     repository ready: core.hooksPath=.githooks and core.autocrlf=false set, hooks in .githooks staged executable, no remote");
+        let remotes = gitrepo::remotes(&root.dir).unwrap_or_default();
+        say(&format!("git     repository ready: core.hooksPath=.githooks and core.autocrlf=false set, hooks in .githooks staged executable, {}", if remotes.is_empty() { "no remote".to_string() } else { format!("REMOTE PRESENT: {}", remotes.join(", ")) }));
     } else {
         say("git     NOT FOUND: rewind, pre-commit lint, and push refusal are UNVERIFIED until git is installed");
     }

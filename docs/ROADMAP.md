@@ -1,6 +1,6 @@
-# Privileged store: design notes for 0.2
+# Roadmap: not built
 
-Captured 2026-09-22 from the owner's requirements while 0.1.4 was being cut. Not built. Nothing here is a claim about the shipped binary.
+Design notes for later versions. Nothing in this file describes the shipped binary; the README does that.
 
 ## Requirements as stated
 
@@ -13,7 +13,7 @@ Captured 2026-09-22 from the owner's requirements while 0.1.4 was being cut. Not
 ## Shape
 
 - One store key per privileged store, wrapped once per user under a key derived from that user's passphrase (Argon2id). A user slot is added by an admin and removed on departure. This is the LUKS keyslot shape.
-- ChaCha20-Poly1305 for the sealed blob. No hand-rolled cryptography; audited crates only, and the supply-chain check covers them.
+- ChaCha20-Poly1305 for the sealed blob. No hand-rolled cryptography; audited crates only, and `cargo audit` runs over the lockfile before every release.
 - Unlock at a prompt, never on the command line. The key lives in the serving process for its lifetime; `kb lock` or exit forgets it.
 - Roles: `admin` (manage slots, read the disclosure log), `user` (unlock, search, ingest into the privileged store). Both are entries in the same log.
 - Search merges the open privileged store with the ordinary one; a locked store is invisible, not an error.
@@ -37,7 +37,7 @@ Captured 2026-09-22 from the owner's requirements while 0.1.4 was being cut. Not
 
 - `kbkit.toml` at the root, `[guards]` table, every guard on by default, one line to turn one off. Per-run flags remain for one-offs.
 - Every ingest report and every `kb serve` start prints the guard set; the Merkle log records its hash per ingest; the file is manifest-tracked so a change is drift until accepted and dated.
-- Two are not switches: the secrets scan on record commits, and the registrar's refusal to write `§0` or `ATTENTION.md`.
+- Two are not switches: the secrets scan on record commits, and `registrar apply`'s refusal to write `§0` or `ATTENTION.md`.
 - The settings table states what each switch frees. Only the privilege audit model frees anything measurable, so kb launches that server itself for the duration of the pass and terminates it after, confirming the process is gone; off means never launched. `kb doctor` lists any model process kb started that is still resident; `kb models stop` ends them. The same launcher can start and stop the embedder around an ingest.
 
 ### Delegation: the user's model as the user's hands (0.2)

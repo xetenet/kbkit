@@ -18,6 +18,7 @@ pub mod ingest;
 pub mod init;
 pub mod kbtypes;
 pub mod lint;
+pub mod machinekey;
 pub mod manifest;
 pub mod mcp;
 pub mod migrate;

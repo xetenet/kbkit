@@ -12,7 +12,7 @@ use crate::store::Store;
 use crate::{doctor, gitrepo, hooks, httpapi, ingest, init, lint, manifest, mcp, migrate, registrar, search, selftest, sunset};
 
 #[derive(Parser)]
-#[command(name = "kb", version, about = "Knowledge-base toolkit")]
+#[command(name = "kb", version, about = "kbkit: a project record and its controls, with a local search index and MCP tools. README.md explains every module.")]
 pub struct Cli {
     #[arg(long, global = true, env = "KB_ROOT")]
     pub root: Option<PathBuf>,
@@ -24,6 +24,7 @@ pub struct Cli {
 
 #[derive(Subcommand)]
 pub enum Cmd {
+    #[command(about = "Lay down a new record: rule documents, state files, git with hooks, manifest; then run the selftest")]
     Init {
         #[arg(long)]
         owner: String,
@@ -34,25 +35,31 @@ pub enum Cmd {
         #[arg(long)]
         no_selftest: bool,
     },
+    #[command(about = "Check the record: section and lineage references, dates, index freshness, key-shaped strings")]
     Lint {
         #[arg(long)]
         strict: bool,
         #[arg(long)]
         staged: bool,
     },
+    #[command(about = "Recompute the manifest and report drift, a remote, or a hook that is not executable")]
     Verify,
+    #[command(about = "Accept a deliberate rule change, show the manifest, or hash a source tree")]
     Manifest {
         #[command(subcommand)]
         cmd: ManifestCmd,
     },
+    #[command(about = "Drive every control to fail and to pass in a throwaway record")]
     Selftest {
         #[arg(long)]
         keep: bool,
     },
+    #[command(about = "Tag the record for today, or rewind named files to a tag")]
     Git {
         #[command(subcommand)]
         cmd: GitCmd,
     },
+    #[command(about = "Index a folder: lexical index, optional dense vectors, and an append-only log")]
     Ingest {
         #[arg(long, env = "KB_EMBED_URL")]
         embed_url: Option<String>,
@@ -65,6 +72,7 @@ pub enum Cmd {
         #[arg(long)]
         include_privileged: bool,
     },
+    #[command(about = "Search the index and print verbatim passages with provenance")]
     Search {
         query: String,
         #[arg(short, long, default_value_t = 10)]
@@ -74,6 +82,7 @@ pub enum Cmd {
         #[arg(long)]
         full: bool,
     },
+    #[command(about = "Serve the read-only tools over MCP on stdio and/or a local HTTP port")]
     Serve {
         #[arg(long)]
         stdio: bool,
@@ -88,21 +97,26 @@ pub enum Cmd {
         #[arg(long)]
         http_allow_remote: bool,
     },
+    #[command(about = "Say which ignore rule decides a path")]
     Explain {
         path: String,
     },
+    #[command(about = "The harness hooks: session start, stop, and compaction")]
     Hook {
         #[command(subcommand)]
         cmd: HookCmd,
     },
+    #[command(about = "Install the hooks into a harness settings file")]
     Hooks {
         #[command(subcommand)]
         cmd: HooksCmd,
     },
+    #[command(about = "The shared task board: threads, claims, inbox, replies")]
     Board {
         #[command(subcommand)]
         cmd: BoardCmd,
     },
+    #[command(about = "The end-of-session checklist")]
     Sunset {
         #[arg(long)]
         session: String,
@@ -111,6 +125,7 @@ pub enum Cmd {
         #[arg(long)]
         json: bool,
     },
+    #[command(about = "Check what is actually present: git, record, store, endpoints, disk, RAM, hooks")]
     Doctor {
         #[arg(long, env = "KB_EMBED_URL")]
         embed_url: Option<String>,
@@ -121,14 +136,17 @@ pub enum Cmd {
         #[arg(long)]
         json: bool,
     },
+    #[command(about = "Freeze an original, sample it, and record a verdict on the sample")]
     Migrate {
         #[command(subcommand)]
         cmd: MigrateCmd,
     },
+    #[command(about = "Harvest recent session text into dated proposals, and apply them through lint")]
     Registrar {
         #[command(subcommand)]
         cmd: RegistrarCmd,
     },
+    #[command(about = "Verify the ingest log, print an inclusion proof, or check one")]
     Log {
         #[command(subcommand)]
         cmd: LogCmd,
@@ -137,8 +155,11 @@ pub enum Cmd {
 
 #[derive(Subcommand)]
 pub enum ManifestCmd {
+    #[command(about = "Re-baseline the manifest after a deliberate rule change")]
     Accept,
+    #[command(about = "Print the manifest")]
     Show,
+    #[command(about = "Print a manifest over a source checkout and its hash")]
     Source {
         #[arg(long)]
         dir: PathBuf,
@@ -147,7 +168,9 @@ pub enum ManifestCmd {
 
 #[derive(Subcommand)]
 pub enum GitCmd {
+    #[command(about = "Tag HEAD as state-YYYY-MM-DD")]
     Tag,
+    #[command(about = "Restore named files to a tag and commit; refuses to discard uncommitted work")]
     Rewind {
         tag: String,
         #[arg(required = true)]
@@ -159,8 +182,11 @@ pub enum GitCmd {
 
 #[derive(Subcommand)]
 pub enum HookCmd {
+    #[command(about = "SessionStart: emit ATTENTION.md and section 0")]
     Start,
+    #[command(about = "Stop: block once when the state files are stale")]
     Stop,
+    #[command(about = "PreCompact and PostCompact guardrails")]
     Compact {
         #[arg(long)]
         phase: String,
@@ -169,6 +195,7 @@ pub enum HookCmd {
 
 #[derive(Subcommand)]
 pub enum HooksCmd {
+    #[command(about = "Write the four hook entries into a harness settings file and read them back")]
     Install {
         #[arg(long, default_value = "claude-code")]
         harness: String,
@@ -179,35 +206,57 @@ pub enum HooksCmd {
 
 #[derive(Subcommand)]
 pub enum BoardCmd {
+    #[command(about = "Start a thread")]
     Begin { session: String, id: String, #[arg(long)] title: Option<String>, #[arg(long)] note: Option<String> },
+    #[command(about = "Mark a thread built")]
     Build { session: String, id: String, #[arg(long)] note: Option<String> },
+    #[command(about = "Mark a thread committed")]
     Commit { session: String, id: String, #[arg(long)] note: Option<String> },
+    #[command(about = "Mark a thread live")]
     Live { session: String, id: String, #[arg(long)] note: Option<String> },
+    #[command(about = "Mark a thread done")]
     Done { session: String, id: String, #[arg(long)] note: Option<String> },
+    #[command(about = "Mark a thread blocked, with the reason")]
     Block { session: String, id: String, #[arg(long)] note: String },
+    #[command(about = "Set a thread's status and fields")]
     Set { session: String, id: String, status: String, #[arg(long)] title: Option<String>, #[arg(long)] note: Option<String>, #[arg(long)] decision: Option<String>, #[arg(long)] rec: Option<String> },
+    #[command(about = "Name a session")]
     Session { session: String, #[arg(long)] name: String },
+    #[command(about = "Remove a thread")]
     Rm { session: String, id: String },
+    #[command(about = "Print the board")]
     Show,
+    #[command(about = "Write the board as one HTML page")]
     Render { #[arg(long)] out: Option<PathBuf> },
+    #[command(about = "Claim files for a session, warning on overlap")]
     Claim { session: String, #[arg(required = true)] paths: Vec<String>, #[arg(long, default_value = "")] note: String, #[arg(long, default_value_t = DEFAULT_TTL_MIN)] ttl_min: i64 },
+    #[command(about = "Release a session's claims")]
     Release { session: String, paths: Vec<String> },
+    #[command(about = "List live claims")]
     Claims,
+    #[command(about = "List the owner's unread responses")]
     Inbox,
+    #[command(about = "Answer the owner on a thread")]
     Reply { session: String, id: String, #[arg(long)] text: String },
+    #[command(about = "Clear a thread from the inbox")]
     Seen { session: String, id: String },
+    #[command(about = "Mark a captured idea done")]
     IdeaDone { index: usize },
 }
 
 #[derive(Subcommand)]
 pub enum MigrateCmd {
+    #[command(about = "Copy an original into archive/ with its hash; never overwrites")]
     Freeze { file: PathBuf },
+    #[command(about = "Draw a seeded sample of passages from a frozen original")]
     Sample { name: String, #[arg(long, default_value_t = 40)] n: usize, #[arg(long, default_value_t = 1)] seed: u64 },
+    #[command(about = "Record the misses found in a sample, once per sample")]
     Verdict { name: String, #[arg(long, default_value_t = 1)] seed: u64, #[arg(long, default_value = "")] miss: String, #[arg(long)] checker: String },
 }
 
 #[derive(Subcommand)]
 pub enum RegistrarCmd {
+    #[command(about = "Lint, harvest recent text, and ask a chat endpoint for proposals")]
     Run {
         #[arg(long)]
         deep: bool,
@@ -217,16 +266,20 @@ pub enum RegistrarCmd {
         model: String,
         #[arg(long)]
         transcripts: Vec<PathBuf>,
-        #[arg(long, default_value_t = 24.0)]
-        window_hours: f64,
+        #[arg(long)]
+        window_hours: Option<f64>,
     },
+    #[command(about = "Insert proposals that pass the anchor, date, and lint checks")]
     Apply { proposals: PathBuf },
 }
 
 #[derive(Subcommand)]
 pub enum LogCmd {
+    #[command(about = "Recompute every hash and the root")]
     Verify,
+    #[command(about = "Print the inclusion proof for one entry")]
     Proof { seq: usize },
+    #[command(about = "Check an inclusion proof without the log")]
     Check { seq: usize, size: usize, entry_hash: String, root: String, #[arg(required = true)] proof: Vec<String> },
 }
 
@@ -300,15 +353,18 @@ pub fn run(cli: Cli) -> Result<i32> {
                     Ok(0)
                 }
                 GitCmd::Rewind { tag, files, discard_uncommitted } => {
-                    gitrepo::rewind(&root.dir, &tag, &files, discard_uncommitted)?;
-                    println!("rewound {} file(s) to {tag} and committed", files.len());
+                    if gitrepo::rewind(&root.dir, &tag, &files, discard_uncommitted)? {
+                        println!("rewound {} file(s) to {tag} and committed", files.len());
+                    } else {
+                        println!("{} file(s) already match {tag}; nothing to commit", files.len());
+                    }
                     Ok(0)
                 }
             }
         }
         Cmd::Ingest { embed_url, embed_model, query_instruct, rerank_url, include_privileged } => {
             local_only(&[embed_url.as_deref(), rerank_url.as_deref()], allow_remote)?;
-            let report = ingest::run(&root.dir, &ingest::Opts { embed_url, embed_model, query_instruct, rerank_url, retry_base_secs: 5, include_privileged })?;
+            let report = ingest::run(&root.dir, &ingest::Opts { embed_url, embed_model, query_instruct, rerank_url, retry_base_secs: 5, include_privileged, key_file: None })?;
             ingest::print(&report);
             Ok(if report.clean() { 0 } else { 1 })
         }

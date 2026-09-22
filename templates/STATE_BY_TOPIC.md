@@ -23,7 +23,7 @@
 ## G. Design and UX
 - (none yet)
 
-## H. Cryptography, signing, custody
+## H. Keys, signing, and access
 - (none yet)
 
 ## I. Sovereignty, privacy, data retention

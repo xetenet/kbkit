@@ -8,12 +8,12 @@ use std::thread;
 use crate::httpsrv::{accept_loop, host_is_local, read_request, respond_json, respond_read_error};
 use crate::service::KnowledgeServer;
 
-fn handle(server: &KnowledgeServer, bound: &SocketAddr, stream: &mut TcpStream) -> std::io::Result<()> {
+fn handle(server: &KnowledgeServer, bound: &SocketAddr, remote: bool, stream: &mut TcpStream) -> std::io::Result<()> {
     let req = match read_request(stream) {
         Ok(r) => r,
         Err(e) => return respond_read_error(stream, &e),
     };
-    if !host_is_local(req.host.as_deref(), bound) {
+    if !remote && !host_is_local(req.host.as_deref(), bound) {
         return respond_json(stream, "421 Misdirected Request", &json!({ "error": "Host must be localhost or the bound address" }));
     }
     if req.origin {
@@ -47,7 +47,16 @@ fn handle(server: &KnowledgeServer, bound: &SocketAddr, stream: &mut TcpStream) 
 }
 
 fn bind(addr: &str, allow_remote: bool) -> Result<(TcpListener, SocketAddr)> {
-    let listener = TcpListener::bind(addr).with_context(|| format!("bind {addr}"))?;
+    let wanted: Vec<SocketAddr> = std::net::ToSocketAddrs::to_socket_addrs(addr).with_context(|| format!("resolve {addr}"))?.collect();
+    if wanted.is_empty() {
+        bail!("{addr} resolves to no address");
+    }
+    if !allow_remote {
+        if let Some(a) = wanted.iter().find(|a| !a.ip().is_loopback()) {
+            bail!("{a} is not a loopback address; the API has no authentication, so serving it beyond this machine needs --http-allow-remote and a network you trust");
+        }
+    }
+    let listener = TcpListener::bind(&wanted[..]).with_context(|| format!("bind {addr}"))?;
     let bound = listener.local_addr()?;
     if !bound.ip().is_loopback() {
         if !allow_remote {
@@ -64,12 +73,12 @@ pub fn start(server: Arc<KnowledgeServer>, addr: &str, allow_remote: bool) -> Re
     let (listener, bound) = bind(addr, allow_remote)?;
     let stop = Arc::new(AtomicBool::new(false));
     let stop2 = stop.clone();
-    thread::spawn(move || accept_loop(listener, stop2, move |s| { let _ = handle(&server, &bound, s); }));
+    thread::spawn(move || accept_loop(listener, stop2, move |s| { let _ = handle(&server, &bound, allow_remote, s); }));
     Ok((bound, stop))
 }
 
 pub fn serve_blocking(server: Arc<KnowledgeServer>, addr: &str, allow_remote: bool) -> Result<()> {
     let (listener, bound) = bind(addr, allow_remote)?;
-    accept_loop(listener, Arc::new(AtomicBool::new(false)), move |s| { let _ = handle(&server, &bound, s); });
+    accept_loop(listener, Arc::new(AtomicBool::new(false)), move |s| { let _ = handle(&server, &bound, allow_remote, s); });
     Ok(())
 }

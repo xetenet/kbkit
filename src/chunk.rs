@@ -89,16 +89,13 @@ pub fn chunk_blocks(blocks: &[Block]) -> Vec<ChunkOut> {
     let mut tier = Tier::Structural;
     for b in blocks {
         let chars: Vec<char> = b.text.chars().collect();
-        if meta.is_none() {
-            meta = Some(meta_of(b));
-        }
         if chars.len() > CHUNK_MAX {
             if !buf.is_empty() {
                 out.push(ChunkOut { text: buf.join("\n\n"), meta: meta.clone().unwrap(), tier: tier.clone() });
                 buf.clear();
                 buf_len = 0;
-                meta = Some(meta_of(b));
             }
+            meta = None;
             let spans = sentence_spans(&chars);
             if spans.len() <= 1 {
                 tier = Tier::Fixed;
@@ -108,37 +105,51 @@ pub fn chunk_blocks(blocks: &[Block]) -> Vec<ChunkOut> {
             tier = std::cmp::max(tier, Tier::Sentence);
             let mut cur: Vec<String> = Vec::new();
             let mut cur_len = 0usize;
+            let mut fresh = 0usize;
             for (a, z) in spans {
                 let seg_len = z - a;
                 if seg_len > CHUNK_MAX {
-                    if !cur.is_empty() && cur_len >= CHUNK_MIN {
+                    if fresh > 0 && cur_len >= CHUNK_MIN {
                         out.push(ChunkOut { text: cur.concat(), meta: meta_of(b), tier: Tier::Sentence });
                     }
                     cur.clear();
                     cur_len = 0;
+                    fresh = 0;
                     tier = Tier::Fixed;
                     fixed_cuts(&chars[a..z], &meta_of(b), &mut out);
                     continue;
                 }
                 if !cur.is_empty() && cur_len + seg_len > CHUNK_MAX {
-                    out.push(ChunkOut { text: cur.concat(), meta: meta_of(b), tier: Tier::Sentence });
+                    if fresh > 0 {
+                        out.push(ChunkOut { text: cur.concat(), meta: meta_of(b), tier: Tier::Sentence });
+                    }
                     let keep = cur.len().saturating_sub(OVERLAP_SENTENCES);
                     cur.drain(..keep);
                     cur_len = cur.iter().map(|s| s.chars().count()).sum();
+                    fresh = 0;
+                    if cur_len + seg_len > CHUNK_MAX {
+                        cur.clear();
+                        cur_len = 0;
+                    }
                 }
                 cur.push(slice(&chars, a, z));
                 cur_len += seg_len;
+                fresh += 1;
                 if cur_len >= CHUNK_TARGET {
                     out.push(ChunkOut { text: cur.concat(), meta: meta_of(b), tier: Tier::Sentence });
                     let keep = cur.len().saturating_sub(OVERLAP_SENTENCES);
                     cur.drain(..keep);
                     cur_len = cur.iter().map(|s| s.chars().count()).sum();
+                    fresh = 0;
                 }
             }
-            if !cur.is_empty() && cur_len >= CHUNK_MIN {
+            if fresh > 0 && cur_len >= CHUNK_MIN {
                 out.push(ChunkOut { text: cur.concat(), meta: meta_of(b), tier: Tier::Sentence });
             }
             continue;
+        }
+        if meta.is_none() {
+            meta = Some(meta_of(b));
         }
         if buf_len + chars.len() > CHUNK_TARGET && !buf.is_empty() {
             out.push(ChunkOut { text: buf.join("\n\n"), meta: meta.clone().unwrap(), tier: tier.clone() });

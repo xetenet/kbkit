@@ -281,7 +281,17 @@ impl MerkleLog {
         if on_disk != expected {
             bail!("{} is {on_disk} bytes on disk but was {expected} when opened; another writer appended, reopen before appending", self.path.display());
         }
-        let mut f = OpenOptions::new().create(true).truncate(false).write(true).read(true).open(&self.path)?;
+        if fs::symlink_metadata(&self.path).map(|m| m.file_type().is_symlink()).unwrap_or(false) {
+            bail!("{} is a symbolic link; the log is only written in place", self.path.display());
+        }
+        let mut opts = OpenOptions::new();
+        opts.create(true).truncate(false).write(true).read(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+        let mut f = opts.open(&self.path)?;
         f.set_len(self.good_end)?;
         f.seek(std::io::SeekFrom::End(0))?;
         f.write_all(line.as_bytes())?;

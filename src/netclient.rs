@@ -7,17 +7,20 @@ pub fn agent(timeout_secs: u64) -> ureq::Agent {
     ureq::AgentBuilder::new().timeout(Duration::from_secs(timeout_secs)).redirects(0).build()
 }
 
-pub fn url_host(url: &str) -> String {
-    let after = url.split("://").nth(1).unwrap_or(url);
-    let authority = after.split('/').next().unwrap_or("");
-    let authority = authority.rsplit('@').next().unwrap_or(authority);
-    let host = if let Some(rest) = authority.strip_prefix('[') { rest.split(']').next().unwrap_or("") } else { authority.split(':').next().unwrap_or("") };
-    host.to_ascii_lowercase()
-}
-
 pub fn is_local_url(url: &str) -> bool {
-    let h = url_host(url);
-    h == "localhost" || h == "::1" || h == "0.0.0.0" || h.starts_with("127.")
+    let parsed = match url::Url::parse(url) {
+        Ok(u) => u,
+        Err(_) => return false,
+    };
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return false;
+    }
+    match parsed.host() {
+        Some(url::Host::Domain(d)) => d.eq_ignore_ascii_case("localhost"),
+        Some(url::Host::Ipv4(a)) => a.is_loopback(),
+        Some(url::Host::Ipv6(a)) => a.is_loopback(),
+        None => false,
+    }
 }
 
 pub fn require_local(urls: &[Option<&str>], allow_remote: bool) -> Result<(), String> {

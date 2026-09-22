@@ -66,7 +66,12 @@ ACTUAL=$(rustc --version | awk '{print $2}')
 [ "$ACTUAL" = "$PIN" ] || { echo "rustc $ACTUAL is not the pinned $PIN" >&2; exit 1; }
 rm -rf "$STAGE"
 mkdir -p "$STAGE"
+export RUSTFLAGS="--remap-path-prefix=$HOME=~"
 cargo build --release --locked
+if grep -qF "$(basename "$HOME")" target/release/kb; then
+  echo "the macOS binary still names the build user; path remapping failed" >&2
+  exit 1
+fi
 SRC_HASH=$(./target/release/kb manifest source --dir . 2>&1 >/dev/null | awk '{print $4}')
 [ "${#SRC_HASH}" -eq 64 ] || { echo "could not compute the source manifest hash" >&2; exit 1; }
 RECORDED=$(python3 -c "import json;print(json.load(open('$OUT/RELEASE-MANIFEST.json'))['source_manifest_sha256'])")
@@ -88,6 +93,8 @@ cp target/release/kb "$PKGROOT/opt/kbkit/bin/kb"
 chmod 755 "$PKGROOT/opt/kbkit/bin/kb"
 cp README.md LICENSE "$PKGROOT/opt/kbkit/share/doc/"
 printf '%s\n' /opt/kbkit/bin > "$PKGROOT/private/etc/paths.d/kbkit"
+find "$PKGROOT" -type d -exec chmod 755 {} +
+chmod 644 "$PKGROOT/opt/kbkit/share/doc/README.md" "$PKGROOT/opt/kbkit/share/doc/LICENSE" "$PKGROOT/private/etc/paths.d/kbkit"
 codesign --force --options runtime --timestamp $KEYCHAIN_ARG --sign "$SIGN_IDENTITY" "$PKGROOT/opt/kbkit/bin/kb"
 codesign --verify --strict --verbose=2 "$PKGROOT/opt/kbkit/bin/kb"
 PKG="$STAGE/dmg/Install kbkit.pkg"

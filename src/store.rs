@@ -97,6 +97,9 @@ impl Store {
     }
 
     pub fn ensure(&self) -> Result<()> {
+        if fs::symlink_metadata(&self.dir).map(|m| m.file_type().is_symlink()).unwrap_or(false) {
+            anyhow::bail!("{} is a symbolic link; the store must be a real directory under the root", self.dir.display());
+        }
         fs::create_dir_all(&self.dir)?;
         #[cfg(unix)]
         {

@@ -16,6 +16,9 @@ OUT="packaging/dist/$VERSION"
 PIN=$(grep -m1 'channel' rust-toolchain.toml | sed -E 's/.*"([^"]+)".*/\1/')
 ACTUAL=$(rustc --version | awk '{print $2}')
 [ "$ACTUAL" = "$PIN" ] || { echo "rustc $ACTUAL is not the pinned $PIN" >&2; exit 1; }
+HOST=$(rustc -vV | sed -n 's/^host: //p')
+[ "$HOST" = "x86_64-pc-windows-msvc" ] || { echo "rustc host is $HOST; the Windows artifact is built with the MSVC toolchain (see README, Install)" >&2; exit 1; }
+export RUSTFLAGS="--remap-path-prefix=$(cygpath -w "$HOME")=~"
 mkdir -p "$OUT"
 rm -f "$OUT/kbkit-$VERSION-macos-arm64.dmg"
 cargo build --release --locked
@@ -24,6 +27,7 @@ case "$SRC_HASH" in
   *[!0-9a-f]*|"") echo "could not compute the source manifest hash" >&2; exit 1 ;;
 esac
 [ "${#SRC_HASH}" -eq 64 ] || { echo "source manifest hash is not 64 hex characters" >&2; exit 1; }
+python -c "import sys;d=open('target/release/kb.exe','rb').read();u=sys.argv[1].encode();sys.exit(1 if u and u in d else 0)" "$(basename "$HOME")" || { echo "the Windows binary still names the build user; path remapping failed" >&2; exit 1; }
 cp target/release/kb.exe "$OUT/kb.exe"
 cp README.md LICENSE "$OUT/"
 (cd "$OUT" && rm -f "kbkit-$VERSION-windows-x86_64.zip" && powershell.exe -NoProfile -Command "Compress-Archive -Path kb.exe,README.md,LICENSE -DestinationPath kbkit-$VERSION-windows-x86_64.zip -Force")

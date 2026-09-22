@@ -28,6 +28,10 @@ pub fn freeze(root: &Root, source: &Path) -> Result<Frozen> {
     let bytes = fs::read(source).with_context(|| format!("read {}", source.display()))?;
     let name = source.file_name().map(|n| n.to_string_lossy().to_string()).context("source has no file name")?;
     checked_name(&name)?;
+    let flagged = crate::secrets::withheld_lines(&String::from_utf8_lossy(&bytes));
+    if !flagged.is_empty() {
+        bail!("{} has {} key-shaped line(s); an archived original is committed, so remove the key material from a copy and freeze that", source.display(), flagged.len());
+    }
     let dest = root.path(ARCHIVE_DIR).join(&name);
     let sha = digest_bytes(&bytes);
     let fp = root.path(FROZEN_FILE);

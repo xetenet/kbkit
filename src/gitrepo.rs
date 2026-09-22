@@ -79,7 +79,7 @@ pub fn tag_today(dir: &Path) -> Result<String> {
     Ok(tag)
 }
 
-pub fn rewind(dir: &Path, tag: &str, files: &[String], discard_uncommitted: bool) -> Result<()> {
+pub fn rewind(dir: &Path, tag: &str, files: &[String], discard_uncommitted: bool) -> Result<bool> {
     let refs: Vec<&str> = files.iter().map(String::as_str).collect();
     if !discard_uncommitted {
         let mut st = vec!["status", "--porcelain", "--"];
@@ -89,15 +89,25 @@ pub fn rewind(dir: &Path, tag: &str, files: &[String], discard_uncommitted: bool
             bail!("uncommitted changes would be lost: {}; commit them first, or pass --discard-uncommitted", dirty.lines().map(|l| l.trim()).collect::<Vec<_>>().join("; "));
         }
     }
+    let mut same = vec!["diff", "--quiet", tag, "HEAD", "--"];
+    same.extend(&refs);
+    let unchanged_since_tag = git(dir, &same)?.status.success();
     let mut args = vec!["checkout", tag, "--"];
     args.extend(&refs);
     git_ok(dir, &args)?;
+    if unchanged_since_tag {
+        return Ok(false);
+    }
     add(dir, &refs)?;
     let out = commit(dir, &format!("rewind: restore {} to {tag}", files.join(", ")))?;
     if !out.status.success() {
-        bail!("commit failed: {}", String::from_utf8_lossy(&out.stderr).trim());
+        let mut back = vec!["checkout", "HEAD", "--"];
+        back.extend(&refs);
+        let _ = git_ok(dir, &back);
+        let why = format!("{} {}", String::from_utf8_lossy(&out.stdout).trim(), String::from_utf8_lossy(&out.stderr).trim());
+        bail!("the rewind commit was refused ({}); the files were put back to HEAD", why.trim());
     }
-    Ok(())
+    Ok(true)
 }
 
 pub fn stage_executable(dir: &Path, files: &[&str]) -> Result<()> {

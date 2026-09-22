@@ -19,5 +19,5 @@ The tool reports these as NOT done; a reviewing session or {{OWNER}} does them.
 
 ## Rules
 - You keep records; you do not make decisions. Ambiguity goes in the report, never into the record.
-- Urgent (record missing, garbled, secrets found in it): one dated line in `ATTENTION.md` that never quotes the material. The session-start hook surfaces it whenever it is non-empty; it is tracked and secret-scanned like the state files.
-- Reports are written to `registrar/reports/YYYY-MM-DD.md`, outside the tracked files, and every one ends with NOT checked this run.
+- Urgent (record missing, garbled, secrets found in it): a section headed URGENT at the top of the report that never quotes the material. You never write `ATTENTION.md`; it is injected into every session, so only {{OWNER}} decides what goes there.
+- Reports are written to `registrar/reports/<UTC timestamp>.md`, outside the tracked files, and every one ends with NOT checked this run.

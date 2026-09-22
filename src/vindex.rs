@@ -5,7 +5,6 @@ use std::path::Path;
 
 use crate::fusion::by_score_then_id;
 use crate::kbtypes::{digest_bytes, digest_text};
-use crate::paths::atomic_write;
 use crate::store::VINDEX_HEADER;
 
 pub const NORM_TOLERANCE: f32 = 1e-3;
@@ -17,8 +16,8 @@ pub fn config_hash(parts: &serde_json::Value) -> String {
     digest_text(&format!("{CONFIG_DOMAIN}{canonical}"))
 }
 
-pub fn embed_signature(config_hash: &str, text_digest: &str) -> String {
-    digest_text(&format!("{config_hash}|{text_digest}"))[..16].to_string()
+pub fn embed_signature(key: &[u8], config_hash: &str, text_digest: &str) -> String {
+    crate::machinekey::sign(key, &format!("{config_hash}|{text_digest}"))
 }
 
 #[derive(Serialize, Deserialize)]
@@ -135,7 +134,7 @@ impl VectorIndex {
         for v in &self.mat {
             bytes.extend_from_slice(&v.to_le_bytes());
         }
-        atomic_write(&dir.join(VECTORS_FILE), &bytes)?;
+        crate::paths::atomic_write_like(&dir.join(VECTORS_FILE), &bytes, crate::paths::private_perms())?;
         let header = Header {
             format: "kbkit-vindex".into(),
             version: 1,
@@ -145,7 +144,7 @@ impl VectorIndex {
             ids: self.ids.clone(),
             sigs: self.sigs.iter().map(|(k, v)| (k.clone(), v.clone())).collect(),
         };
-        atomic_write(&dir.join(VINDEX_HEADER), &serde_json::to_vec(&header)?)
+        crate::paths::atomic_write_like(&dir.join(VINDEX_HEADER), &serde_json::to_vec(&header)?, crate::paths::private_perms())
     }
 
     pub fn load(dir: &Path) -> Result<Self> {

@@ -7,7 +7,6 @@ use std::sync::OnceLock;
 use unicode_normalization::UnicodeNormalization;
 
 use crate::fusion::by_score_then_id;
-use crate::paths::atomic_write;
 
 pub const FORMAT_KIND: &str = "kbkit-bm25";
 pub const FORMAT_VERSION: u32 = 1;
@@ -206,7 +205,7 @@ impl Bm25 {
             docs.insert(cid.clone(), SavedDoc { len: *len, terms });
         }
         let saved = Saved { format: FORMAT_KIND.into(), version: FORMAT_VERSION, tokeniser: TOKENISER_VERSION.into(), k1: self.k1, b: self.b, docs };
-        atomic_write(path, &serde_json::to_vec(&saved)?)
+        crate::paths::atomic_write_like(path, &serde_json::to_vec(&saved)?, crate::paths::private_perms())
     }
 
     pub fn load(path: &Path) -> Result<Self> {

@@ -24,7 +24,7 @@ pub struct Opts {
     pub model_url: Option<String>,
     pub model: String,
     pub transcripts: Vec<PathBuf>,
-    pub window_hours: f64,
+    pub window_hours: Option<f64>,
 }
 
 pub struct RunOutcome {
@@ -125,7 +125,11 @@ pub fn run(root: &Root, o: &Opts) -> Result<RunOutcome> {
     fs::create_dir_all(root.path(REPORTS_DIR))?;
     fs::create_dir_all(root.path(REJECTED_DIR))?;
     let mut not_done: Vec<String> = Vec::new();
-    let window = if o.deep { 7.0 * 24.0 } else { o.window_hours };
+    let window = match (o.deep, o.window_hours) {
+        (true, Some(_)) => bail!("--deep harvests the last seven days; drop --window-hours or drop --deep"),
+        (true, None) => 7.0 * 24.0,
+        (false, w) => w.unwrap_or(24.0),
+    };
     let mut lines: Vec<String> = vec![format!("# Registrar report {}", today()), String::new(), format!("Run started {} ({}, window {window:.0}h).", now_utc(), if o.deep { "deep pass" } else { "daily" }), String::new(), "## Coherence".into()];
     let l = lint::run(root, false)?;
     lines.push(format!("- `kb lint`: {} error(s), {} warning(s).", l.errors.len(), l.warnings.len()));
@@ -254,6 +258,7 @@ pub fn apply(root: &Root, proposals: &Path) -> Result<ApplyOutcome> {
             if file == FILE_PROJECT && inside_section_zero(&all, hits[0]) {
                 bail!("anchor is inside §0, which the session-start hook injects verbatim; proposals never land there");
             }
+            let before: std::collections::BTreeSet<String> = lint::run(root, false)?.errors.iter().map(|f| format!("{}|{}", f.file, f.msg)).collect();
             let mut out: Vec<&str> = all.clone();
             out.insert(hits[0] + 1, &bullet);
             let nl = if crlf { "\r\n" } else { "\n" };
@@ -265,9 +270,10 @@ pub fn apply(root: &Root, proposals: &Path) -> Result<ApplyOutcome> {
                     bail!("lint could not run after insert: {e}");
                 }
             };
-            if !l.errors.is_empty() {
+            let new: Vec<String> = l.errors.iter().filter(|f| !before.contains(&format!("{}|{}", f.file, f.msg))).map(|f| format!("{}:{} {}", f.file, f.line, f.msg)).collect();
+            if !new.is_empty() {
                 atomic_write(&path, &original)?;
-                bail!("lint after insert: {}", l.errors.iter().map(|f| format!("{}:{} {}", f.file, f.line, f.msg)).collect::<Vec<_>>().join("; "));
+                bail!("lint after insert: {}", new.join("; "));
             }
             Ok(())
         })();

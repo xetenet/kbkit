@@ -254,7 +254,14 @@ impl IgnoreRules {
 
     pub fn load(root: &Path, include_subfolders: bool) -> Result<Self> {
         let mut me = Self::builtin();
-        let builtins = Self::builtin();
+        let mut builtins = Self::builtin();
+        let root_file = root.join(IGNORE_FILENAME);
+        if root_file.is_file() {
+            let mut scratch = Vec::new();
+            if let Ok(rules) = Self::parse_file(&root_file, "", &mut scratch) {
+                builtins.rules.extend(rules);
+            }
+        }
         let mut found: Vec<PathBuf> = Vec::new();
         let walker = WalkDir::new(root).follow_links(false).into_iter().filter_entry(|e| {
             if e.depth() == 0 {

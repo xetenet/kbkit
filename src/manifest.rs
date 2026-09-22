@@ -133,20 +133,20 @@ pub fn print_verify(r: &VerifyReport) {
 
 pub fn source_tree(dir: &Path) -> Result<Manifest> {
     let mut m = Manifest { kbkit_version: env!("CARGO_PKG_VERSION").to_string(), generated_at: String::new(), files: BTreeMap::new() };
-    for top in ["Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "LICENSE", "README.md", "packaging/release.sh", "packaging/release-linux.sh", "packaging/release-macos.sh", "packaging/downloads.py", "packaging/RELEASE.md", "packaging/dmg/make_background.swift", "packaging/dmg/dmg-background.png"] {
+    for top in ["Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "LICENSE", "README.md", "SECURITY.md", ".gitignore", ".gitattributes"] {
         let p = dir.join(top);
         if p.exists() {
             m.files.insert(top.to_string(), sha256_path(&p)?);
         }
     }
-    for sub in ["src", "templates", "tests"] {
+    for sub in ["src", "templates", "tests", "packaging", "docs"] {
         let base = dir.join(sub);
         if !base.exists() {
             continue;
         }
         let walker = WalkDir::new(&base).sort_by_file_name().into_iter().filter_entry(|e| {
             let name = e.file_name().to_string_lossy();
-            !(name.starts_with('.') || name == "__pycache__")
+            !(name.starts_with('.') || name == "__pycache__" || (e.depth() == 1 && name == "dist"))
         });
         for entry in walker {
             let entry = entry?;

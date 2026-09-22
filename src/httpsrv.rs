@@ -130,7 +130,13 @@ pub fn host_is_local(host: Option<&str>, bound: &std::net::SocketAddr) -> bool {
         Some(h) => h.trim().to_ascii_lowercase(),
         None => return false,
     };
-    let name = h.rsplit_once(':').map(|(n, _)| n).unwrap_or(&h).trim_matches(|c| c == '[' || c == ']');
+    let name: &str = if let Some(rest) = h.strip_prefix('[') {
+        rest.split(']').next().unwrap_or("")
+    } else if h.matches(':').count() == 1 {
+        h.split(':').next().unwrap_or("")
+    } else {
+        &h
+    };
     matches!(name, "localhost" | "127.0.0.1" | "::1") || name == bound.ip().to_string()
 }
 

@@ -49,6 +49,8 @@ pub fn section_zero(root: &Root) -> String {
     out.join("\n")
 }
 
+pub const MAX_START_CHARS: usize = 9500;
+
 pub fn start(root: &Root) -> Result<String> {
     root.require()?;
     let mut ctx = String::new();
@@ -64,7 +66,13 @@ pub fn start(root: &Root) -> Result<String> {
         ctx.push_str(&zero);
         ctx.push('\n');
     }
-    ctx.push_str(&format!("Working agreement: read {}/WORKING_AGREEMENT.md and ARCHIVAL_PROTOCOL.md before editing the record.", to_slash(&root.dir)));
+    let tail = format!("Working agreement: read {}/WORKING_AGREEMENT.md and ARCHIVAL_PROTOCOL.md before editing the record.", to_slash(&root.dir));
+    if ctx.chars().count() + tail.chars().count() > MAX_START_CHARS {
+        let keep = MAX_START_CHARS.saturating_sub(tail.chars().count() + 200);
+        ctx = ctx.chars().take(keep).collect();
+        ctx.push_str("\n[TRUNCATED: ATTENTION.md and §0 together exceed what the harness accepts at session start; read STATE_BY_PROJECT.md §0 and ATTENTION.md in full now.]\n");
+    }
+    ctx.push_str(&tail);
     Ok(json!({ "hookSpecificOutput": { "hookEventName": "SessionStart", "additionalContext": ctx } }).to_string())
 }
 
@@ -155,14 +163,20 @@ pub fn install_claude_code(root: &Root, settings: &Path) -> Result<(Vec<String>,
             continue;
         }
         let mut removed = 0usize;
-        for group in list.iter_mut() {
+        let mut emptied: Vec<usize> = Vec::new();
+        for (gi, group) in list.iter_mut().enumerate() {
             if let Some(hs) = group["hooks"].as_array_mut() {
                 let n = hs.len();
                 hs.retain(|h| !mine(h));
                 removed += n - hs.len();
+                if n > 0 && hs.is_empty() {
+                    emptied.push(gi);
+                }
             }
         }
-        list.retain(|g| g["hooks"].as_array().map(|hs| !hs.is_empty()).unwrap_or(true));
+        for gi in emptied.into_iter().rev() {
+            list.remove(gi);
+        }
         list.push(json!({ "hooks": [{ "type": "command", "command": cmd, "timeout": 15, "statusMessage": status }] }));
         if removed > 0 {
             replaced.push(event.to_string());

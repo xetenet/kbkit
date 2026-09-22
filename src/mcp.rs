@@ -54,6 +54,18 @@ pub fn handle(server: &KnowledgeServer, msg: &Value) -> Option<Value> {
     Some(result(&id, out))
 }
 
+pub fn respond_line(server: &KnowledgeServer, text: &str) -> Option<Value> {
+    if text.trim().is_empty() {
+        return None;
+    }
+    match serde_json::from_str::<Value>(text) {
+        Ok(msg) if msg.is_array() => Some(error(&Value::Null, -32600, "batch requests are not supported; send one request per line")),
+        Ok(msg) if !msg.is_object() => Some(error(&Value::Null, -32600, "a request must be a JSON object")),
+        Ok(msg) => handle(server, &msg),
+        Err(e) => Some(error(&Value::Null, -32700, &format!("parse error: {e}"))),
+    }
+}
+
 pub fn serve_stdio(server: &KnowledgeServer) -> Result<()> {
     let cov = server.kb_coverage();
     eprintln!("kbkit {}: {} chunk(s), snapshot {}, retrieval {}", server.name, cov["chunks_searchable"], server.snapshot, if cov["vector_index"]["dense_retrieval_enabled"] == json!(true) { "hybrid" } else { "lexical-only" });
@@ -67,7 +79,7 @@ pub fn serve_stdio(server: &KnowledgeServer) -> Result<()> {
         if n == 0 {
             break;
         }
-        if line.len() > MAX_LINE_BYTES {
+        if line.len() > MAX_LINE_BYTES && !line.ends_with(b"\n") {
             let mut rest: Vec<u8> = Vec::new();
             loop {
                 rest.clear();
@@ -82,14 +94,7 @@ pub fn serve_stdio(server: &KnowledgeServer) -> Result<()> {
             continue;
         }
         let text = String::from_utf8_lossy(&line);
-        if text.trim().is_empty() {
-            continue;
-        }
-        let response = match serde_json::from_str::<Value>(&text) {
-            Ok(msg) => handle(server, &msg),
-            Err(e) => Some(error(&Value::Null, -32700, &format!("parse error: {e}"))),
-        };
-        if let Some(r) = response {
+        if let Some(r) = respond_line(server, &text) {
             writeln!(stdout, "{r}")?;
             stdout.flush()?;
         }

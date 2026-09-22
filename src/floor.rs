@@ -117,7 +117,14 @@ impl Floor {
             return Ok(Floor::default());
         }
         let bytes = std::fs::read(path).with_context(|| format!("read {}", path.display()))?;
-        serde_json::from_slice(&bytes).with_context(|| format!("{} is not a readable floor", path.display()))
+        let mut f: Floor = serde_json::from_slice(&bytes).with_context(|| format!("{} is not a readable floor", path.display()))?;
+        f.arms.retain(|k, c| ARM_PREFERENCE.contains(&k.as_str()) && c.arm == *k && [c.threshold, c.keeps_positives, c.admits_negatives, c.miss_cost].iter().all(|v| v.is_finite()));
+        for c in f.arms.values_mut() {
+            c.note.clear();
+            c.embed_model.clear();
+            c.rerank_model.clear();
+        }
+        Ok(f)
     }
 
     pub fn calibrated(&self) -> bool {
