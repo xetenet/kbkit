@@ -53,3 +53,11 @@ Captured 2026-09-22 from the owner's requirements while 0.1.4 was being cut. Not
 - The policy changes only at the keyboard, by a command a person runs with the passphrase prompt. It is not in the operator tool set, so an agent can tighten but never loosen its own leash.
 - Policy changes are logged under the person who made them; `kb doctor` shows the effective policy per user; a forbidden call gets a refusal that names the policy.
 - Defaults: operator mode off unless asked for; guard changes locked even in operator mode until the owner loosens that in one logged line.
+
+### First run is a setup, not a default (0.1.5)
+
+- The installers launch nothing: the macOS package ships without scripts and the archives have no installer. The binary detects a first run itself: any command against a root with no `kbkit.toml`.
+- At a terminal the command stops and opens `kb setup`: one question per setting with its default and a one-line explanation, `?` for the longer explainer, "keep everything" in one keystroke. It writes the settings file, prints the guard set, and logs that setup ran under the user who ran it.
+- Not at a terminal, the command refuses with one line, "first run: a person needs to run `kb setup` here," and exits non-zero. A delegate does not choose the owner's settings by omission.
+- `kb settings` serves one page on the loopback with every setting, its value, and its tooltip, opens it in the browser, runs only while the command runs, and authenticates the page with a one-time token in its URL. Same schema and same file as the wizard.
+- No nagging after the first run; the file is the record and a change shows as drift in `kb verify`.
