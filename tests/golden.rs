@@ -1,0 +1,218 @@
+use serde_json::Value;
+use std::collections::HashMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use kbkit::bm25::{tokenise, Bm25};
+use kbkit::chunk::chunk_blocks;
+use kbkit::fusion::rrf;
+use kbkit::ignore::IgnoreRules;
+use kbkit::kbtypes::{chunk_id, normalise};
+use kbkit::reader::{blocks_from_pages, can_handle_text, decode, Block};
+
+const TOL: f64 = 1e-9;
+
+fn golden(name: &str) -> Value {
+    let p = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden").join(name);
+    serde_json::from_slice(&fs::read(&p).unwrap_or_else(|e| panic!("{}: {e}", p.display()))).unwrap()
+}
+
+fn strs(v: &Value) -> Vec<String> {
+    v.as_array().unwrap().iter().map(|x| x.as_str().unwrap().to_string()).collect()
+}
+
+fn ranking(v: &Value) -> Vec<(String, f64)> {
+    v.as_array().unwrap().iter().map(|p| (p[0].as_str().unwrap().to_string(), p[1].as_f64().unwrap())).collect()
+}
+
+fn close(a: f64, b: f64) -> bool {
+    (a - b).abs() <= TOL * (1.0 + a.abs().max(b.abs()))
+}
+
+#[test]
+fn tokenise_matches_kbforge() {
+    for case in golden("tokenise.json").as_array().unwrap() {
+        let input = case["in"].as_str().unwrap();
+        assert_eq!(tokenise(input), strs(&case["out"]), "tokenise({input:?})");
+    }
+}
+
+#[test]
+fn normalise_and_chunk_id_match_kbforge() {
+    for case in golden("normalise.json").as_array().unwrap() {
+        let input = case["in"].as_str().unwrap();
+        assert_eq!(normalise(input), case["norm"].as_str().unwrap(), "normalise({input:?})");
+        assert_eq!(chunk_id(input), case["chunk_id"].as_str().unwrap(), "chunk_id({input:?})");
+    }
+}
+
+#[test]
+fn bm25_matches_kbforge() {
+    let g = golden("bm25.json");
+    let mut b = Bm25::default();
+    for pair in g["corpus"].as_array().unwrap() {
+        b.add(pair[0].as_str().unwrap(), pair[1].as_str().unwrap());
+    }
+    let s = b.stats();
+    assert_eq!(s.n as u64, g["stats"]["N"].as_u64().unwrap());
+    assert!(close(s.avgdl, g["stats"]["avgdl"].as_f64().unwrap()));
+    assert_eq!(s.vocab as u64, g["stats"]["vocab"].as_u64().unwrap());
+    assert_eq!(s.tokens as u64, g["stats"]["tokens"].as_u64().unwrap());
+    assert_eq!(s.postings as u64, g["stats"]["postings"].as_u64().unwrap());
+    for (term, idf) in g["idf"].as_object().unwrap() {
+        assert!(close(b.idf(term), idf.as_f64().unwrap()), "idf({term})");
+    }
+    for q in g["queries"].as_array().unwrap() {
+        let query = q["q"].as_str().unwrap();
+        let got = b.search(query, q["k"].as_u64().unwrap() as usize);
+        let want = ranking(&q["out"]);
+        assert_eq!(got.len(), want.len(), "search({query:?}) length");
+        for (g, w) in got.iter().zip(&want) {
+            assert_eq!(g.0, w.0, "search({query:?}) order");
+            assert!(close(g.1, w.1), "search({query:?}) score {} vs {}", g.1, w.1);
+        }
+    }
+}
+
+#[test]
+fn rrf_matches_kbforge() {
+    for case in golden("rrf.json").as_array().unwrap() {
+        let rankings: Vec<Vec<(String, f64)>> = case["rankings"].as_array().unwrap().iter().map(ranking).collect();
+        let k = case["k"].as_u64().unwrap() as usize;
+        let weights: Option<Vec<f64>> = case["weights"].as_array().map(|a| a.iter().map(|x| x.as_f64().unwrap()).collect());
+        let got = rrf(&rankings, k, weights.as_deref());
+        let want = ranking(&case["out"]);
+        assert_eq!(got.len(), want.len());
+        for (g, w) in got.iter().zip(&want) {
+            assert_eq!(g.0, w.0, "rrf order for {case}");
+            assert!(close(g.1, w.1), "rrf score {} vs {}", g.1, w.1);
+        }
+    }
+}
+
+fn block_from(v: &Value) -> Block {
+    Block {
+        i: v["i"].as_u64().unwrap() as usize,
+        text: v["text"].as_str().unwrap().to_string(),
+        page: v["page"].as_u64().unwrap() as usize,
+        section: v["section"].as_str().map(|s| s.to_string()),
+        kind: v["kind"].as_str().unwrap_or("text").to_string(),
+    }
+}
+
+#[test]
+fn chunker_matches_kbforge() {
+    let g = golden("chunk.json");
+    assert_eq!(kbkit::chunk::CHUNK_TARGET as u64, g["constants"]["target"].as_u64().unwrap());
+    assert_eq!(kbkit::chunk::CHUNK_MAX as u64, g["constants"]["max"].as_u64().unwrap());
+    assert_eq!(kbkit::chunk::CHUNK_MIN as u64, g["constants"]["min"].as_u64().unwrap());
+    for (name, case) in g["cases"].as_object().unwrap() {
+        let blocks: Vec<Block> = case["blocks"].as_array().unwrap().iter().map(block_from).collect();
+        let got = chunk_blocks(&blocks);
+        let want = case["out"].as_array().unwrap();
+        assert_eq!(got.len(), want.len(), "case {name}: chunk count");
+        for (i, (g, w)) in got.iter().zip(want).enumerate() {
+            assert_eq!(g.text, w["text"].as_str().unwrap(), "case {name} chunk {i} text");
+            assert_eq!(g.tier.name(), w["tier"].as_str().unwrap(), "case {name} chunk {i} tier");
+            assert_eq!(g.meta.block as u64, w["meta"]["block"].as_u64().unwrap(), "case {name} chunk {i} block");
+            assert_eq!(g.meta.page as u64, w["meta"]["page"].as_u64().unwrap(), "case {name} chunk {i} page");
+            assert_eq!(g.meta.section.as_deref(), w["meta"]["section"].as_str(), "case {name} chunk {i} section");
+            assert!(g.text.chars().count() <= kbkit::chunk::CHUNK_MAX, "case {name} chunk {i} exceeds CHUNK_MAX");
+        }
+    }
+}
+
+#[test]
+fn blocks_match_kbforge() {
+    let g = golden("blocks.json");
+    let pages: Vec<String> = g["md"].as_str().unwrap().split('\x0c').map(|s| s.to_string()).collect();
+    let (blocks, stats) = blocks_from_pages(&pages, "text");
+    let want = g["blocks"].as_array().unwrap();
+    assert_eq!(blocks.len(), want.len(), "block count");
+    for (b, w) in blocks.iter().zip(want) {
+        assert_eq!(b.text, w["text"].as_str().unwrap());
+        assert_eq!(b.page as u64, w["page"].as_u64().unwrap());
+        assert_eq!(b.section.as_deref(), w["section"].as_str());
+    }
+    let ws = &g["stats"];
+    assert_eq!(stats.blocks as u64, ws["blocks"].as_u64().unwrap());
+    assert_eq!(stats.chars as u64, ws["chars"].as_u64().unwrap());
+    assert_eq!(stats.index_blocks_dropped as u64, ws["index_blocks_dropped"].as_u64().unwrap());
+    assert_eq!(stats.short_blocks_dropped as u64, ws["short_blocks_dropped"].as_u64().unwrap());
+    assert_eq!(stats.prose_blocks as u64, ws["prose_blocks"].as_u64().unwrap());
+    assert!(close(stats.prose_ratio, ws["prose_ratio"].as_f64().unwrap()));
+    assert_eq!(stats.looks_like_prose, ws["looks_like_prose"].as_bool().unwrap());
+    assert_eq!(stats.dropped_fragments, strs(&ws["dropped_fragments"]));
+    let want_warn: Vec<String> = strs(&ws["warnings"]).iter().map(|w| w.split(':').next().unwrap().to_string()).collect();
+    let got_warn: Vec<String> = stats.warnings.iter().map(|w| w.split(':').next().unwrap().to_string()).collect();
+    assert_eq!(got_warn, want_warn);
+    let (tiny, tstats) = blocks_from_pages(&["Tiny.\n\nMemo.".to_string()], "text");
+    let tw = g["tiny"]["blocks"].as_array().unwrap();
+    assert_eq!(tiny.len(), tw.len());
+    assert_eq!(tiny[0].text, tw[0]["text"].as_str().unwrap());
+    let want_tw: Vec<String> = strs(&g["tiny"]["warnings"]).iter().map(|w| w.split(':').next().unwrap().to_string()).collect();
+    let got_tw: Vec<String> = tstats.warnings.iter().map(|w| w.split(':').next().unwrap().to_string()).collect();
+    assert_eq!(got_tw, want_tw);
+}
+
+#[test]
+fn decode_and_sniff_match_kbforge() {
+    for case in golden("decode.json").as_array().unwrap() {
+        if let Some(bytes) = case["bytes"].as_array() {
+            let raw: Vec<u8> = bytes.iter().map(|b| b.as_u64().unwrap() as u8).collect();
+            assert_eq!(decode(&raw), case["out"].as_str().unwrap(), "{}", case["note"]);
+        } else {
+            let sample = case["sample"].as_str().unwrap();
+            let raw: Vec<u8> = match sample {
+                "b%PDF-1.4" => b"%PDF-1.4".to_vec(),
+                "nul" => b"abc\x00def".to_vec(),
+                "empty" => vec![],
+                "plain" => b"plain text here".to_vec(),
+                "cp1252" => vec![0x63, 0x61, 0x66, 0xe9, 0x20, 0x6e, 0x61, 0xef, 0x76, 0x65],
+                other => panic!("unknown sample {other}"),
+            };
+            assert_eq!(can_handle_text(&raw), case["can_handle"].as_bool().unwrap(), "can_handle {sample}");
+        }
+    }
+}
+
+#[test]
+fn ignore_rules_match_kbforge() {
+    let g = golden("ignore.json");
+    let td: PathBuf = std::env::temp_dir().join(format!("kbkit-ignore-golden-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&td);
+    for d in ["docs/sub", "build", "node_modules/x", "keep/inner"] {
+        fs::create_dir_all(td.join(d)).unwrap();
+    }
+    fs::write(td.join(".kbignore"), g["root_kbignore"].as_str().unwrap()).unwrap();
+    fs::write(td.join("docs/.kbignore"), g["docs_kbignore"].as_str().unwrap()).unwrap();
+    let mut rules = IgnoreRules::load(&td, true).unwrap();
+    let mut mismatches: Vec<String> = Vec::new();
+    for case in g["decisions"].as_array().unwrap() {
+        let path = case["path"].as_str().unwrap();
+        let is_dir = case["is_dir"].as_bool().unwrap();
+        let d = rules.decide(path, is_dir);
+        let want_file = case["file"].as_str();
+        let file_ok = match (want_file, d.file.as_deref()) {
+            (None, None) => true,
+            (Some(w), Some(got)) if w.ends_with("<built-in>") => got == "<built-in>",
+            (Some(w), Some(got)) => got.replace('\\', "/").ends_with(w),
+            _ => false,
+        };
+        let kind_ok = if case["rule"].is_null() { d.kind.is_none() } else { d.kind.as_deref() == case["kind"].as_str() };
+        let ok = d.excluded == case["excluded"].as_bool().unwrap()
+            && kind_ok
+            && d.rule.as_deref() == case["rule"].as_str()
+            && d.line.map(|l| l as u64) == case["line"].as_u64()
+            && file_ok
+            && rules.is_privileged(path, is_dir) == case["privileged"].as_bool().unwrap();
+        let want_prefix = case["explain"].as_str().unwrap().split(' ').take(2).collect::<Vec<_>>().join(" ");
+        let got_prefix = rules.explain(path, is_dir).split(' ').take(2).collect::<Vec<_>>().join(" ");
+        if !ok || want_prefix != got_prefix {
+            mismatches.push(format!("{path} dir={is_dir}: got {:?} want {}", d, case));
+        }
+    }
+    let _ = fs::remove_dir_all(&td);
+    assert!(mismatches.is_empty(), "ignore mismatches:\n{}", mismatches.join("\n"));
+    let _unused: HashMap<String, String> = HashMap::new();
+}

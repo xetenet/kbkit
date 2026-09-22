@@ -1,0 +1,85 @@
+[
+ {
+  "in": "The Signature—of one’s pecuniary strength: 1044-7, e.g. re-index v2.0!",
+  "out": [
+   "the",
+   "signature",
+   "of",
+   "ones",
+   "pecuniary",
+   "strength",
+   "1044-7",
+   "e.g",
+   "re-index",
+   "v2.0"
+  ]
+ },
+ {
+  "in": "MSA-2019 and msa-2019 are one; 17.5% on 12/03/2019; case_no_12; the flange- see p. 4.",
+  "out": [
+   "msa-2019",
+   "and",
+   "msa-2019",
+   "are",
+   "one",
+   "17.5",
+   "on",
+   "12/03/2019",
+   "case_no_12",
+   "the",
+   "flange",
+   "see",
+   "p",
+   "4"
+  ]
+ },
+ {
+  "in": "１０４４‐７ fullwidth nbsp ﬁligature café CAFÉ naïve",
+  "out": [
+   "1044-7",
+   "fullwidth",
+   "nbsp",
+   "filigature",
+   "caf",
+   "caf",
+   "na",
+   "ve"
+  ]
+ },
+ {
+  "in": "client's clients’ don’t ‘quoted’ parties—both–of‒them ‐hyphen‑",
+  "out": [
+   "clients",
+   "clients",
+   "dont",
+   "quoted",
+   "parties",
+   "both",
+   "of",
+   "them",
+   "hyphen"
+  ]
+ },
+ {
+  "in": "",
+  "out": []
+ },
+ {
+  "in": "   ",
+  "out": []
+ },
+ {
+  "in": "___ --- ... /// a_b-c.d/e",
+  "out": [
+   "a_b-c.d/e"
+  ]
+ },
+ {
+  "in": "trailing- dot. end.",
+  "out": [
+   "trailing",
+   "dot",
+   "end"
+  ]
+ }
+]

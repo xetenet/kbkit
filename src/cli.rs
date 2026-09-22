@@ -2,7 +2,7 @@ use anyhow::Result;
 use clap::{Parser, Subcommand};
 use std::path::PathBuf;
 
-use crate::{gitrepo, init, lint, manifest, paths::Root, selftest};
+use crate::{gitrepo, ingest, init, lint, manifest, paths::Root, search, selftest};
 
 #[derive(Parser)]
 #[command(name = "kb", version, about = "Knowledge-base toolkit")]
@@ -43,6 +43,23 @@ pub enum Cmd {
     Git {
         #[command(subcommand)]
         cmd: GitCmd,
+    },
+    Ingest {
+        #[arg(long, env = "KB_EMBED_URL")]
+        embed_url: Option<String>,
+        #[arg(long, env = "KB_EMBED_MODEL", default_value = "qwen3-embed")]
+        embed_model: String,
+        #[arg(long, env = "KB_QUERY_INSTRUCT", default_value = "")]
+        query_instruct: String,
+    },
+    Search {
+        query: String,
+        #[arg(short, long, default_value_t = 10)]
+        k: usize,
+        #[arg(long)]
+        json: bool,
+        #[arg(long)]
+        full: bool,
     },
 }
 
@@ -111,6 +128,16 @@ pub fn run(cli: Cli) -> Result<i32> {
             }
         },
         Cmd::Selftest { keep } => Ok(if selftest::run(keep)? { 0 } else { 1 }),
+        Cmd::Ingest { embed_url, embed_model, query_instruct } => {
+            let report = ingest::run(&root.dir, &ingest::Opts { embed_url, embed_model, query_instruct })?;
+            ingest::print(&report);
+            Ok(if report.files_unreadable.is_empty() && report.embed_failed.is_empty() { 0 } else { 1 })
+        }
+        Cmd::Search { query, k, json, full } => {
+            let answer = search::run(&root.dir, &query, &search::Opts { k, json, full })?;
+            search::print(&answer, json)?;
+            Ok(0)
+        }
         Cmd::Git { cmd } => {
             root.require()?;
             match cmd {

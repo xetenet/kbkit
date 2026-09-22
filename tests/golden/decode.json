@@ -1,0 +1,88 @@
+[
+ {
+  "bytes": [
+   99,
+   97,
+   102,
+   195,
+   169,
+   32,
+   110,
+   97,
+   195,
+   175,
+   118,
+   101,
+   32,
+   114,
+   195,
+   169,
+   115,
+   117,
+   109,
+   195,
+   169
+  ],
+  "note": "utf8",
+  "out": "café naïve résumé"
+ },
+ {
+  "bytes": [
+   99,
+   97,
+   102,
+   233,
+   32,
+   110,
+   97,
+   239,
+   118,
+   101,
+   32,
+   114,
+   233,
+   115,
+   117,
+   109,
+   233
+  ],
+  "note": "cp1252",
+  "out": "café naïve résumé"
+ },
+ {
+  "bytes": [
+   147,
+   72,
+   105,
+   148,
+   32,
+   150,
+   32,
+   129,
+   32,
+   128
+  ],
+  "note": "cp1252 smart quotes, dash, undefined 0x81, euro",
+  "out": "“Hi” – � €"
+ },
+ {
+  "can_handle": false,
+  "sample": "b%PDF-1.4"
+ },
+ {
+  "can_handle": false,
+  "sample": "nul"
+ },
+ {
+  "can_handle": true,
+  "sample": "empty"
+ },
+ {
+  "can_handle": true,
+  "sample": "plain"
+ },
+ {
+  "can_handle": true,
+  "sample": "cp1252"
+ }
+]

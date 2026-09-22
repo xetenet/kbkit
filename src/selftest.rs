@@ -2,11 +2,17 @@ use anyhow::{Context, Result};
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use crate::embed::Embedder;
+use crate::fakeembed::FakeEmbed;
 use crate::gitrepo;
+use crate::ingest;
 use crate::init;
 use crate::lint;
 use crate::manifest;
 use crate::paths::{tracked_files, Root, FILE_INDEX, FILE_PROJECT, FILE_TOPIC};
+use crate::search;
+use crate::store::Store;
+use crate::vindex::VectorIndex;
 
 struct Check {
     name: &'static str,
@@ -90,6 +96,68 @@ fn check_manifest(root: &Root) -> Result<Check> {
     Ok(Check { name: "manifest.verify", red, green, note: "edited rule doc detected; clean after restore".into() })
 }
 
+fn corpus_root(tmp: &Path) -> Result<PathBuf> {
+    let c = tmp.join("corpus");
+    fs::create_dir_all(c.join("notes"))?;
+    let para = "The record keeps what is true and the index keeps where it lives. A control that has never been seen red has proven nothing at all. ";
+    fs::write(c.join("notes/one.md"), format!("# One\n\n{}\n\n## Two\n\n{}\n", para.repeat(12), para.repeat(12)))?;
+    fs::write(c.join("notes/two.md"), format!("# Two\n\nThe poison sentence sits here POISON-MARKER and must be isolated by the bisect. {}\n", para.repeat(10)))?;
+    fs::write(c.join("notes/three.md"), format!("# Three\n\nAn entirely different subject: orbital mechanics and the shape of an ellipse. {}\n", "Kepler wrote three laws and each one is a sentence. ".repeat(20)))?;
+    fs::write(c.join("skip.exe"), b"MZ\x00\x00binary")?;
+    Ok(c)
+}
+
+fn check_embed_client(fake: &FakeEmbed) -> Result<Check> {
+    let mut e = Embedder::new(&fake.url, "fake", "");
+    e.retry_base_secs = 0;
+    let dim = e.probe()?;
+    let texts = vec!["alpha".to_string(), "beta".to_string(), "gamma".to_string()];
+    let direct: Vec<Vec<f32>> = texts.iter().map(|t| e.embed(&[t.clone()], false).map(|v| v[0].clone())).collect::<Result<_>>()?;
+    let batched = e.embed(&texts, false)?;
+    let order_ok = direct == batched;
+    let (vectors, failed, fatal) = e.embed_bisect(&["ok one".into(), "has POISON-MARKER inside".into(), "ok two".into()]);
+    let red = failed == vec![1] && vectors[0].is_some() && vectors[2].is_some() && vectors[1].is_none() && fatal.is_none();
+    Ok(Check { name: "embed.client", red, green: dim == fake.dim && order_ok, note: "poison chunk isolated by bisect; batch order restored from index; probe dim".into() })
+}
+
+fn check_embed_retry(dim: usize) -> Result<Check> {
+    let flaky = FakeEmbed::start(dim, "POISON-MARKER", 2)?;
+    let mut e = Embedder::new(&flaky.url, "fake", "");
+    e.retry_base_secs = 0;
+    let ok = e.embed(&["retry me".into()], false).is_ok();
+    let served = flaky.requests.load(std::sync::atomic::Ordering::SeqCst);
+    flaky.stop();
+    Ok(Check { name: "embed.retry-5xx", red: served >= 3, green: ok, note: format!("two 503s then success, {served} requests") })
+}
+
+fn check_dense_ingest(tmp: &Path, fake: &FakeEmbed) -> Result<Check> {
+    let corpus = corpus_root(tmp)?;
+    let opts = ingest::Opts { embed_url: Some(fake.url.clone()), embed_model: "fake".into(), query_instruct: String::new() };
+    let first = ingest::run(&corpus, &opts)?;
+    let second = ingest::run(&corpus, &opts)?;
+    let store = Store::at(&corpus.canonicalize()?);
+    let answer = search::run(&store.dir.parent().unwrap(), "Kepler wrote three laws", &search::Opts { k: 3, json: false, full: false })?;
+    let top_is_three = answer.passages.first().map(|p| p.doc.ends_with("three.md")).unwrap_or(false);
+    let red = first.embed_failed.len() == 1 && first.files_excluded == 1;
+    let green = first.embedded >= 3 && second.embedded == 0 && second.embed_reused == first.embedded && top_is_three && answer.arms.iter().any(|a| a == "dense");
+    Ok(Check { name: "ingest.dense+reuse+search", red, green, note: format!("poison chunk reported failed ({}), exe excluded; rerun reused {} vectors; search ranks the right doc first", first.embed_failed.len(), second.embed_reused) })
+}
+
+fn check_vindex_tamper(tmp: &Path) -> Result<Check> {
+    let store = Store::at(&tmp.join("corpus").canonicalize()?);
+    let vec_path = store.vindex_dir().join("vectors.f32");
+    let orig = fs::read(&vec_path)?;
+    let mut tampered = orig.clone();
+    if let Some(b) = tampered.get_mut(7) {
+        *b ^= 0x55;
+    }
+    fs::write(&vec_path, &tampered)?;
+    let red = VectorIndex::load(&store.vindex_dir()).is_err();
+    fs::write(&vec_path, &orig)?;
+    let green = VectorIndex::load(&store.vindex_dir()).is_ok();
+    Ok(Check { name: "vindex.tamper", red, green, note: "edited vectors.f32 refused by hash; restored file loads".into() })
+}
+
 pub fn run(keep: bool) -> Result<bool> {
     let tmp = temp_root();
     fs::create_dir_all(&tmp)?;
@@ -127,6 +195,13 @@ pub fn run(keep: bool) -> Result<bool> {
         checks.push(check_pre_push(&root, &tmp)?);
     }
     checks.push(check_manifest(&root)?);
+
+    let fake = FakeEmbed::start(8, "POISON-MARKER", 0)?;
+    checks.push(check_embed_client(&fake)?);
+    checks.push(check_embed_retry(8)?);
+    checks.push(check_dense_ingest(&tmp, &fake)?);
+    checks.push(check_vindex_tamper(&tmp)?);
+    fake.stop();
 
     println!("{:<28} {:<6} {:<6} note", "control", "red", "green");
     for c in &checks {

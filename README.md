@@ -64,6 +64,8 @@ Then read `WORKING_AGREEMENT.md`. It is short and it points at everything else.
 | `kb selftest [--keep]` | Builds a throwaway record in a temp directory and drives every control red and green. |
 | `kb git tag` | Tags HEAD `state-YYYY-MM-DD`. |
 | `kb git rewind <tag> <file>..` | Restores files from a day tag and commits the restore. Never resets. |
+| `kb ingest [--embed-url URL] [--embed-model M] [--query-instruct S]` | Indexes the root directory into `.kb/`: ignore rules, reader, chunker, lexical index, and the dense index when an endpoint is given (also `KB_EMBED_URL`). Exits non-zero if any file was unreadable or any chunk failed to embed. |
+| `kb search "<query>" [-k N] [--json] [--full]` | Literal, lexical, and dense arms fused; relevance labeled; verbatim passages with document, section, tier, and per-arm ranks. |
 
 `--root <dir>` or `KB_ROOT` selects the record; the default is the current directory.
 
@@ -129,6 +131,73 @@ Why: a control that has never been seen failing has proven nothing. The controls
 What: argument parsing and dispatch; every command returns an exit code and errors go to stderr with a `kb:` prefix.
 Why: the exit code is the contract. Hooks, schedulers, and models read nothing else reliably.
 
+## The engine: ingestion and vectoring, ported from kbforge
+
+kbforge is a 45,000-line Python appliance for verbatim retrieval over client corpora. Its ingestion and retrieval core was cherry-picked into kbkit as native Rust so the knowledge base can be searched without a second install. What was taken, what was left, and how the port was checked:
+
+**Reference, not reimplementation.** kbforge's Python runs on the build machine, so `tests/golden/make_golden.py` drives the original code over fixed inputs and records its outputs as JSON. `tests/golden.rs` runs the Rust port over the same inputs and compares: tokens exactly, BM25 scores and reciprocal-rank fusion to nine decimals, chunk boundaries and tiers exactly, block texts and section locators exactly, decoded bytes exactly, and every ignore decision with its causing rule and line. That is the independent reference the verifier protocol asks for. Eight golden suites, all passing.
+
+**Left out on purpose.** PDF, EPUB, and email readers; the privilege quarantine; the signal extractors; the Merkle ingest log; the cross-encoder reranker; the MCP service. The record is Markdown and text, and each of those is a separate decision with its own weight. The `.kbignore` parser keeps the `[privilege]` section and fails closed on a malformed privilege rule, because that costs nothing and the rule may matter later.
+
+**Known divergences from kbforge.** A no-match ignore decision carries no kind, where kbforge's dataclass defaults it to "scope". HTML is stripped by a small tag remover, not kbforge's structure-preserving one. The floor's calibration tie-break is not golden-verified because no calibration fixture exists yet. The per-chunk heading path is not ported; chunks carry the block's running section instead, which is what kbforge's chunk metadata also carries.
+
+### `kbtypes`
+
+What: typography folding, whitespace collapse, and the content-derived identifiers. A chunk id is the first sixteen hex characters of the SHA-256 of its normalized text; a document id is the same over its bytes.
+Why: identity derived from content means two runs over the same text agree without coordination, and a re-ingest is a set union rather than a merge.
+
+### `ignore`
+
+What: `.kbignore` files in gitignore syntax with three deliberate departures: every exclusion is recorded with the rule, file, and line that caused it; `explain` renders the `git check-ignore -v` answer in a sentence; scope and privilege are different kinds. Built-in scope rules exclude filesystem litter, archives, hidden files, dependency trees, and binaries, and a user rule always overrides a built-in because the last match wins.
+Why: silent exclusion is the failure a knowledge base cannot afford. "Why is this document missing" must always have an answer in the record.
+
+### `reader`
+
+What: bytes to blocks. Strict UTF-8 with a Windows-1252 fallback; refusal of container magics and NUL bytes; an HTML sniff that does not trust the extension; paragraph splitting; page-number and index-row drops; a running section locator from level one to three headings; prose metrics that label, never reject; the rule that a document made only of short fragments is kept as one block rather than erased.
+Why: every one of those rules cost kbforge a real defect, and each is the kind a later edit "simplifies" away. They are listed in kbforge's contracts and the goldens pin them.
+
+### `chunk`
+
+What: the fallback ladder. Pack parser blocks without splitting one; if a block is too big, split at sentence ends with one sentence of overlap; if there are no sentence ends, cut blind and say so through the tier. Target 2,800 characters, hard maximum 3,400, minimum 200, and a document shorter than the minimum becomes its own single chunk instead of vanishing.
+Why: the chunk is the deliverable a reader sees, sized for comprehension. The tier is recorded so a query can tell "nothing matched" from "this document was cut blind". Lengths are measured in characters, not bytes, to match the reference.
+
+### `bm25`
+
+What: Okapi BM25 over an incremental inverted index, Lucene's k1 and b, the +1 IDF variant that never goes negative, and a tokeniser that keeps `1044-7`, `MSA-2019`, and `17.5` whole, folds NFKC, drops apostrophes, turns dashes into spaces, and does no stemming and no stopwords. The tokeniser version is written into the saved index and a mismatch refuses to load.
+Why: the lexical arm exists to be exact. A tokeniser that splits an identifier destroys the one thing this arm does better than the dense arm, and an index built by a different tokeniser under-matches silently.
+
+### `fusion`
+
+What: reciprocal rank fusion with competition ranking and ties broken by id, so the fused order depends on the corpus and not on iteration order. A literal stage ahead of fusion: if the normalized query text sits inside a chunk, that chunk is the answer and no ranking model votes.
+Why: cosine, BM25, and cross-encoder scores are not commensurable, and adding them hands the ranking to whichever arm has bigger numbers that day. The literal stage exists because fusion discards magnitude, which is right until a sixteen-word exact match ranks fourteenth.
+
+### `floor`
+
+What: the relevance floor. Three verdicts, strong, weak, and uncalibrated, never a boolean. It labels and never filters. Thresholds live in the store beside the index with the evidence they were measured from, and an absent floor reports uncalibrated in band. Calibration sweeps observed scores maximizing kept answers minus a stated cost times admitted noise.
+Why: the top row of a search over the wrong corpus is noise wearing the clothes of an answer. The best threshold also rejects one real answer in eight, and a hidden answer is indistinguishable from an absent one, so results always come back, marked.
+
+### `vindex`
+
+What: one contiguous float32 matrix of unit vectors, cosine by dot product, top-k with stable ties. Each row carries an embed signature, the hash of the embedding configuration and the text, so a changed model or an edited chunk re-embeds and an unchanged one is reused. Save writes the raw matrix and a header with the matrix's SHA-256; load refuses a matrix whose hash or norms do not match.
+Why: reuse saves the model round trip, and the signature is what makes reuse safe. The hash on load means an edited or truncated vector file is refused rather than served.
+
+### `embed`
+
+What: an HTTP client for any llama.cpp-compatible `/v1/embeddings` endpoint. Batches of 32, results re-sorted by the server's index field, retry with backoff on 5xx and transport failures, never on 4xx. Bisecting embed: a single rejected chunk costs log2(n) extra calls, and a server that is down fails fast.
+Why: a long build has to ride out a server restart, and one oversized chunk must not kill the batch it sits in.
+
+### `store`, `ingest`, `search`
+
+What: the store lives in `.kb/` under the ingested directory: chunk texts, document records with hashes, the configuration and its hash, the lexical index, the vector index, the floor, the ignore manifest, and the ingest report. `kb ingest` walks the directory under the ignore rules, reads and chunks, rebuilds the lexical index exactly, embeds what has no matching signature, and writes a report that ends with a NOT done section. `kb search` runs the arms that exist, fuses, labels with the floor, and prints verbatim passages with document, section, tier, and per-arm ranks.
+Why: the report's NOT done section is the honest form of a partial result. An index built lexical-only says so on every search.
+
+### `fakeembed`
+
+What: a forty-line HTTP server on a random local port that answers `/v1/embeddings` with deterministic vectors, returns them in reversed order, rejects any input containing a poison marker with 400, and can be told to fail its first N requests with 503.
+Why: the dense path needs red runs that do not depend on a model being up. The selftest uses it to prove that batch order is restored, the poison chunk is isolated, the retry survives two 503s, a dense ingest reuses every vector on the second run, search reaches the right document, and a tampered vector file is refused.
+
+Measured on this machine, debug build, lexical only: five documents totaling 1.1 MB, 491 chunks, 4 seconds. Dense against Qwen3-Embedding-0.6B f16 in llama.cpp: 491 chunks at dim 1024 in 5 minutes 47 seconds; the re-run reused all 491 in 0.4 seconds.
+
 ## Not built yet
 
 These are on the plan and are not in the binary. Nothing in the record claims otherwise.
@@ -139,7 +208,7 @@ These are on the plan and are not in the binary. Nothing in the record claims ot
 - **Registrar.** `kb registrar run [--deep]` producing the harvest bundle, calling a local model, validating every proposal with lint before applying, writing rejects to a directory the apply step cannot read, ending every report with NOT checked this run.
 - **Migrate.** `kb migrate freeze` and `kb migrate sample` for reorganizing an existing chronological log with a frozen original and a tool-written miss count.
 - **Doctor.** `kb doctor` checking git, the model runtime, model files by hash, disk, RAM, and the harness before install.
-- **Retrieval, as a bolt-on.** kbkit does not embed or search. Retrieval is supplied by a separate local tool (kbforge: verbatim passages with file and section, weak matches labeled, tamper-evident ingest log, rejects written where the ingest step cannot read them) pointed at the record directory as a collection. `kb search` will be a thin call into it and `kb doctor` will report whether it is installed and which version. It ships as its own artifact with its own hash on the same downloads list; the kbkit binary stays small and model-free.
+- **Retrieval extras.** The engine above covers ingestion, lexical and dense search, fusion, and the floor. Not ported from kbforge: the cross-encoder reranker, the Merkle ingest log, PDF and EPUB and email readers, the privilege quarantine, and floor calibration tooling with a fixture. `kb doctor` will report the embedding endpoint and model by hash when it exists.
 - **Models and minimum spec.** An embedding model and a small instruct model, pinned by file hash after a bench on real corpus. Until that bench runs the spec line is UNVERIFIED and the manifest carries no model entries.
 - **Packaging and the downloads list.** A notarized macOS dmg, a Windows zip, a Linux tarball, each hashed, plus this README and the source-manifest hash, all reachable from one downloads page.
 

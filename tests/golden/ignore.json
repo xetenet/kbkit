@@ -1,0 +1,226 @@
+{
+ "decisions": [
+  {
+   "excluded": false,
+   "explain": "not excluded: no rule in any .kbignore matched 'docs/a.md'",
+   "file": null,
+   "is_dir": false,
+   "kind": "scope",
+   "line": null,
+   "path": "docs/a.md",
+   "privileged": false,
+   "rule": null
+  },
+  {
+   "excluded": true,
+   "explain": "excluded by line 2 of <root>\\.kbignore: *.log",
+   "file": ".kbignore",
+   "is_dir": false,
+   "kind": "scope",
+   "line": 2,
+   "path": "docs/a.log",
+   "privileged": false,
+   "rule": "*.log"
+  },
+  {
+   "excluded": false,
+   "explain": "not excluded: re-included by line 6 of <root>\\.kbignore: !important.log",
+   "file": ".kbignore",
+   "is_dir": false,
+   "kind": "scope",
+   "line": 6,
+   "path": "docs/important.log",
+   "privileged": false,
+   "rule": "!important.log"
+  },
+  {
+   "excluded": true,
+   "explain": "excluded by line 4 of <root>\\.kbignore: /top-only.txt",
+   "file": ".kbignore",
+   "is_dir": false,
+   "kind": "scope",
+   "line": 4,
+   "path": "top-only.txt",
+   "privileged": false,
+   "rule": "/top-only.txt"
+  },
+  {
+   "excluded": false,
+   "explain": "not excluded: no rule in any .kbignore matched 'docs/top-only.txt'",
+   "file": null,
+   "is_dir": false,
+   "kind": "scope",
+   "line": null,
+   "path": "docs/top-only.txt",
+   "privileged": false,
+   "rule": null
+  },
+  {
+   "excluded": false,
+   "explain": "not excluded: re-included by line 2 of <root>\\docs\\.kbignore: !*.tmp",
+   "file": "docs/.kbignore",
+   "is_dir": false,
+   "kind": "scope",
+   "line": 2,
+   "path": "docs/x.tmp",
+   "privileged": false,
+   "rule": "!*.tmp"
+  },
+  {
+   "excluded": false,
+   "explain": "not excluded: no rule in any .kbignore matched 'other/x.tmp'",
+   "file": null,
+   "is_dir": false,
+   "kind": "scope",
+   "line": null,
+   "path": "other/x.tmp",
+   "privileged": false,
+   "rule": null
+  },
+  {
+   "excluded": true,
+   "explain": "excluded by line 3 of <root>\\.kbignore: build/ — its parent directory 'build' is excluded, and a later negation cannot re-include a file inside an excluded directory",
+   "file": ".kbignore",
+   "is_dir": false,
+   "kind": "scope",
+   "line": 3,
+   "path": "build/out.md",
+   "privileged": false,
+   "rule": "build/"
+  },
+  {
+   "excluded": true,
+   "explain": "excluded by line 3 of <root>\\.kbignore: build/",
+   "file": ".kbignore",
+   "is_dir": true,
+   "kind": "scope",
+   "line": 3,
+   "path": "build",
+   "privileged": false,
+   "rule": "build/"
+  },
+  {
+   "excluded": true,
+   "explain": "excluded by line 48 of <built-in>: node_modules/ — its parent directory 'node_modules' is excluded, and a later negation cannot re-include a file inside an excluded directory",
+   "file": "../../../../kbkit/<built-in>",
+   "is_dir": false,
+   "kind": "scope",
+   "line": 48,
+   "path": "node_modules/x/y.md",
+   "privileged": false,
+   "rule": "node_modules/"
+  },
+  {
+   "excluded": true,
+   "explain": "excluded by line 7 of <root>\\.kbignore: **/gen/ — its parent directory 'keep/inner/gen' is excluded, and a later negation cannot re-include a file inside an excluded directory",
+   "file": ".kbignore",
+   "is_dir": false,
+   "kind": "scope",
+   "line": 7,
+   "path": "keep/inner/gen/z.md",
+   "privileged": false,
+   "rule": "**/gen/"
+  },
+  {
+   "excluded": true,
+   "explain": "excluded by line 7 of <root>\\.kbignore: **/gen/",
+   "file": ".kbignore",
+   "is_dir": true,
+   "kind": "scope",
+   "line": 7,
+   "path": "keep/inner/gen",
+   "privileged": false,
+   "rule": "**/gen/"
+  },
+  {
+   "excluded": true,
+   "explain": "excluded by line 36 of <built-in>: .*",
+   "file": "../../../../kbkit/<built-in>",
+   "is_dir": false,
+   "kind": "scope",
+   "line": 36,
+   "path": ".hidden.md",
+   "privileged": false,
+   "rule": ".*"
+  },
+  {
+   "excluded": true,
+   "explain": "excluded by line 1 of <root>\\docs\\.kbignore: drafts/ — its parent directory 'docs/drafts' is excluded, and a later negation cannot re-include a file inside an excluded directory",
+   "file": "docs/.kbignore",
+   "is_dir": false,
+   "kind": "scope",
+   "line": 1,
+   "path": "docs/drafts/d.md",
+   "privileged": false,
+   "rule": "drafts/"
+  },
+  {
+   "excluded": true,
+   "explain": "excluded by line 9 of <root>\\.kbignore: privileged-* (privilege)",
+   "file": ".kbignore",
+   "is_dir": false,
+   "kind": "privilege",
+   "line": 9,
+   "path": "privileged-memo.md",
+   "privileged": true,
+   "rule": "privileged-*"
+  },
+  {
+   "excluded": true,
+   "explain": "excluded by line 9 of <root>\\.kbignore: privileged-* (privilege)",
+   "file": ".kbignore",
+   "is_dir": false,
+   "kind": "privilege",
+   "line": 9,
+   "path": "docs/privileged-x.md",
+   "privileged": true,
+   "rule": "privileged-*"
+  },
+  {
+   "excluded": false,
+   "explain": "not excluded: no rule in any .kbignore matched 'docs/sub/deep.md'",
+   "file": null,
+   "is_dir": false,
+   "kind": "scope",
+   "line": null,
+   "path": "docs/sub/deep.md",
+   "privileged": false,
+   "rule": null
+  },
+  {
+   "excluded": true,
+   "explain": "excluded by line 14 of <built-in>: *.zip",
+   "file": "../../../../kbkit/<built-in>",
+   "is_dir": false,
+   "kind": "scope",
+   "line": 14,
+   "path": "a.zip",
+   "privileged": false,
+   "rule": "*.zip"
+  },
+  {
+   "excluded": true,
+   "explain": "excluded by line 9 of <built-in>: Thumbs.db",
+   "file": "../../../../kbkit/<built-in>",
+   "is_dir": false,
+   "kind": "scope",
+   "line": 9,
+   "path": "Thumbs.db",
+   "privileged": false,
+   "rule": "Thumbs.db"
+  },
+  {
+   "excluded": false,
+   "explain": "not excluded: no rule in any .kbignore matched 'keep/inner/ok.md'",
+   "file": null,
+   "is_dir": false,
+   "kind": "scope",
+   "line": null,
+   "path": "keep/inner/ok.md",
+   "privileged": false,
+   "rule": null
+  }
+ ],
+ "docs_kbignore": "drafts/\n!*.tmp\n",
+ "root_kbignore": "# root rules\n*.log\nbuild/\n/top-only.txt\ndocs/*.tmp\n!important.log\n**/gen/\n[privilege]\nprivileged-*\n"
+}

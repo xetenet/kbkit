@@ -1,0 +1,22 @@
+[
+ {
+  "chunk_id": "a591a6d40bf42040",
+  "in": "  Hello   World \n",
+  "norm": "Hello World"
+ },
+ {
+  "chunk_id": "dfac8122e91eb362",
+  "in": "“Smart” ‘quotes’ – dash — em … ell nb − minus",
+  "norm": "\"Smart\" 'quotes' - dash - em ... ell nb - minus"
+ },
+ {
+  "chunk_id": "e3b0c44298fc1c14",
+  "in": "",
+  "norm": ""
+ },
+ {
+  "chunk_id": "0e9f64031fcb2bc7",
+  "in": "a\tb\r\nc",
+  "norm": "a b c"
+ }
+]

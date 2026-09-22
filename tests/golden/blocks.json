@@ -1,0 +1,85 @@
+{
+ "blocks": [
+  {
+   "i": 0,
+   "kind": "text",
+   "page": 1,
+   "section": "Title of the Document",
+   "text": "# Title of the Document"
+  },
+  {
+   "i": 1,
+   "kind": "text",
+   "page": 1,
+   "section": "Title of the Document",
+   "text": "First paragraph of prose. It has a couple of sentences in it, which is what prose looks like. Another one here to be safe."
+  },
+  {
+   "i": 2,
+   "kind": "text",
+   "page": 1,
+   "section": "Section Two",
+   "text": "## Section Two"
+  },
+  {
+   "i": 3,
+   "kind": "text",
+   "page": 1,
+   "section": "Section Two",
+   "text": "Second paragraph under section two. Still prose, still punctuated, still long enough to pass the block minimum of eighty characters."
+  },
+  {
+   "i": 4,
+   "kind": "text",
+   "page": 1,
+   "section": "Deep heading",
+   "text": "### Deep heading"
+  },
+  {
+   "i": 5,
+   "kind": "text",
+   "page": 1,
+   "section": "Deep heading",
+   "text": "#### Four deep is not a section locator"
+  },
+  {
+   "i": 6,
+   "kind": "text",
+   "page": 1,
+   "section": "Deep heading",
+   "text": "Final paragraph with enough words to count as prose and enough characters to clear the minimum block length filter comfortably."
+  }
+ ],
+ "md": "# Title of the Document\n\nFirst paragraph of prose. It has a couple of sentences in it, which is what prose looks like. Another one here to be safe.\n\n## Section Two\n\nSecond paragraph under section two. Still prose, still punctuated, still long enough to pass the block minimum of eighty characters.\n\n12\n\nIndex line one .......... 12\nIndex line two .......... 14\nIndex line three ........ 19\n\n### Deep heading\n\nA hyphen-\nated word across a line, and a soft­hyphen inside.   Multiple   spaces\ttabs.\n\n#### Four deep is not a section locator\n\nShort.\n\nFinal paragraph with enough words to count as prose and enough characters to clear the minimum block length filter comfortably.\n",
+ "stats": {
+  "blocks": 7,
+  "chars": 473,
+  "dropped_fragments": [
+   "A hyphenated word across a line, and a softhyphen inside. Multiple spaces tabs.",
+   "Short."
+  ],
+  "index_blocks_dropped": 1,
+  "kind": "text",
+  "looks_like_prose": true,
+  "pages": 1,
+  "prose_blocks": 3,
+  "prose_ratio": 0.42857142857142855,
+  "running_heads_dropped": 0,
+  "short_blocks_dropped": 3,
+  "warnings": []
+ },
+ "tiny": {
+  "blocks": [
+   {
+    "i": 0,
+    "page": 1,
+    "section": null,
+    "text": "Tiny.\n\nMemo."
+   }
+  ],
+  "warnings": [
+   "whole_document_below_min_block: every block was shorter than MIN_BLOCK; kept the full text as one block rather than erasing the document",
+   "not_prose: 1 blocks, 0% prose, 2 sentence endings in 2 words — no sentence-ending punctuation at this density, which is what a nav bar, a cookie banner, a raw PDF operator stream or unrecovered OCR looks like. NOT a judgement about quality: a table of contents, an index, a financial table and a signature block all pass, and an error page written in sentences passes too"
+  ]
+ }
+}
