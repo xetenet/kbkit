@@ -130,8 +130,10 @@ fn check_manifest(root: &Root) -> Result<Check> {
     fs::remove_file(&hook)?;
     let missing = manifest::verify(root)?.missing.iter().any(|m| m == ".githooks/pre-push");
     fs::write(&hook, hook_bytes)?;
+    let mode_flagged = !manifest::verify(root)?.hooks_not_executable.is_empty() || cfg!(not(unix));
+    gitrepo::set_executable(&hook)?;
     let green = manifest::verify(root)?.clean();
-    Ok(check("manifest.verify", modified && missing, green, "edited rule doc and deleted hook both detected; clean after restore"))
+    Ok(check("manifest.verify", modified && missing && mode_flagged, green, "edited rule doc, deleted hook, and (on unix) a hook restored without its executable bit all detected; clean after restore"))
 }
 
 fn check_init_rerun(root: &Root) -> Result<Check> {
