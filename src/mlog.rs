@@ -24,7 +24,7 @@ pub struct Entry {
 }
 
 pub fn canonical(v: &Value) -> String {
-    serde_json::to_string(v).unwrap_or_default()
+    serde_json::to_string(v).expect("a serde_json::Value always serializes")
 }
 
 fn has_fraction(v: &Value) -> bool {
@@ -177,9 +177,10 @@ impl MerkleLog {
                 bail!("entry {i}: prev does not chain");
             }
             match self.records[i].get("payload") {
+                None => {}
                 Some(p) if payload_digest(p) == e.payload_hash => {}
+                Some(p) if has_fraction(p) => bail!("entry {i}: payload holds a non-integer number whose text form this implementation cannot reproduce; verify this log with the writer that produced it"),
                 Some(_) => bail!("entry {i}: payload was edited"),
-                None => bail!("entry {i}: payload is missing"),
             }
             if compute_hash(&e.prev, &e.payload_hash, &e.kind, e.wall_time, e.mono, &e.config_hash) != e.entry_hash {
                 bail!("entry {i}: entry_hash mismatch");
@@ -274,6 +275,11 @@ impl MerkleLog {
         let line = format!("{}\n", canonical(&rec));
         if let Some(parent) = self.path.parent() {
             fs::create_dir_all(parent)?;
+        }
+        let expected = self.good_end + self.partial_tail_bytes as u64;
+        let on_disk = fs::metadata(&self.path).map(|m| m.len()).unwrap_or(0);
+        if on_disk != expected {
+            bail!("{} is {on_disk} bytes on disk but was {expected} when opened; another writer appended, reopen before appending", self.path.display());
         }
         let mut f = OpenOptions::new().create(true).truncate(false).write(true).read(true).open(&self.path)?;
         f.set_len(self.good_end)?;

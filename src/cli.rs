@@ -222,6 +222,14 @@ pub enum LogCmd {
     Check { seq: usize, size: usize, entry_hash: String, root: String, #[arg(required = true)] proof: Vec<String> },
 }
 
+fn open_log(root: &Root) -> Result<MerkleLog> {
+    let lp = Store::at(&root.dir).dir.join(LOG_FILE);
+    if !lp.exists() {
+        bail!("no ingest log at {}; run kb ingest first", lp.display());
+    }
+    MerkleLog::open(&lp)
+}
+
 fn status_cmd(root: &Root, session: &str, id: &str, status: &str, title: Option<&str>, note: Option<&str>) -> Result<i32> {
     let mut b = Board::open(&root.dir)?;
     let t = b.upsert(session, id, Some(status), &Fields { title, note, ..Fields::default() })?;
@@ -524,31 +532,25 @@ pub fn run(cli: Cli) -> Result<i32> {
                 Ok(if o.rejected.is_empty() { 0 } else { 1 })
             }
         },
-        Cmd::Log { cmd } => {
-            if let LogCmd::Check { seq, size, entry_hash, root: r, proof } = cmd {
+        Cmd::Log { cmd } => match cmd {
+            LogCmd::Check { seq, size, entry_hash, root: r, proof } => {
                 let ok = MerkleLog::verify_inclusion(seq, size, &entry_hash, &proof, &r)?;
                 println!("{}", if ok { "inclusion proof VERIFIES" } else { "inclusion proof FAILS" });
-                return Ok(if ok { 0 } else { 1 });
+                Ok(if ok { 0 } else { 1 })
             }
-            let lp = Store::at(&root.dir).dir.join(LOG_FILE);
-            if !lp.exists() {
-                bail!("no ingest log at {}; run kb ingest first", lp.display());
+            LogCmd::Verify => {
+                let log = open_log(&root)?;
+                let (n, r) = log.verify()?;
+                println!("log verified: {n} entries, root {r}{}", if log.partial_tail_bytes > 0 { format!("; WARN {} uncommitted byte(s) after the last entry will be discarded on the next append", log.partial_tail_bytes) } else { String::new() });
+                Ok(0)
             }
-            let log = MerkleLog::open(&lp)?;
-            match cmd {
-                LogCmd::Check { .. } => unreachable!(),
-                LogCmd::Verify => {
-                    let (n, r) = log.verify()?;
-                    println!("log verified: {n} entries, root {r}{}", if log.partial_tail_bytes > 0 { format!("; WARN {} uncommitted byte(s) after the last entry will be discarded on the next append", log.partial_tail_bytes) } else { String::new() });
-                    Ok(0)
-                }
-                LogCmd::Proof { seq } => {
-                    let proof = log.inclusion_proof(seq)?;
-                    let e = &log.entries()[seq];
-                    println!("{}", serde_json::to_string_pretty(&serde_json::json!({ "seq": seq, "size": log.size(), "entry_hash": e.entry_hash, "proof": proof, "root": log.root() }))?);
-                    Ok(0)
-                }
+            LogCmd::Proof { seq } => {
+                let log = open_log(&root)?;
+                let proof = log.inclusion_proof(seq)?;
+                let e = &log.entries()[seq];
+                println!("{}", serde_json::to_string_pretty(&serde_json::json!({ "seq": seq, "size": log.size(), "entry_hash": e.entry_hash, "proof": proof, "root": log.root() }))?);
+                Ok(0)
             }
-        }
+        },
     }
 }

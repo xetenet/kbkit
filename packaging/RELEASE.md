@@ -5,7 +5,7 @@ Three artifacts, one downloads page, every file hashed. The source-manifest hash
 ## Before cutting
 
 - `cargo clippy --all-targets` clean, `cargo test` green, `kb selftest` PASS on Windows and on the Linux artifact.
-- The version in `Cargo.toml` is the version being cut, the working tree is clean, and HEAD carries the tag `v<version>`. Both scripts refuse a dirty tree; an untagged HEAD is recorded as `untagged-<hash>` in the manifest rather than refused.
+- The version in `Cargo.toml` is the version being cut, the working tree is clean, and HEAD carries the tag `v<version>`. Both scripts refuse a dirty tree, a checkout that is not a git repository, and a compiler other than the pinned one, before building. An untagged HEAD is recorded as `untagged-<hash>` in the manifest rather than refused; the macOS script then refuses to run unless its checkout carries the same tag the Windows build recorded.
 
 ## Windows and Linux, from the Windows build machine
 
@@ -13,16 +13,16 @@ Three artifacts, one downloads page, every file hashed. The source-manifest hash
 sh packaging/release.sh
 ```
 
-Builds the Windows binary with the pinned toolchain, builds the Linux binary inside WSL from a copy of the tree (`packaging/release-linux.sh`, which refuses a compiler other than the pinned one), zips and tars them with the README and license, writes `SHA256SUMS`, `RELEASE-MANIFEST.json`, and `downloads.html` under `packaging/dist/<version>/`. The page lists the macOS dmg as not built until the step below runs. `packaging/dist/` is ignored by git; it is the thing to publish, not to commit.
+Builds the Windows binary with the pinned toolchain, builds the Linux binary inside WSL from a copy of the tree (`packaging/release-linux.sh`), zips and tars them with the README and license, writes `SHA256SUMS` over exactly those two files, `RELEASE-MANIFEST.json`, and `downloads.html` under `packaging/dist/<version>/`. The page lists the macOS dmg as not built until the step below runs. Re-running this script discards any dmg already in that directory, so the macOS step is repeated after it. `packaging/dist/` is ignored by git; it is the thing to publish, not to commit.
 
 ## macOS, on an Apple silicon Mac with the Xcode command-line tools
 
-One-time: store the notary credential, `xcrun notarytool store-credentials <profile> --apple-id <id> --team-id <team> --password <app-specific-password>`, and confirm the Developer ID Application certificate is in the login keychain with `security find-identity -v -p codesigning`.
+One-time: store the notary credential, `xcrun notarytool store-credentials <profile> --apple-id <id> --team-id <team> --password <app-specific-password>`, and confirm the Developer ID Application certificate is in the login keychain with `security find-identity -v -p codesigning`. An Apple Development certificate is not enough; notarization requires Developer ID. Run the release in a Terminal at the Mac, not over ssh: the login keychain is locked in an ssh session and both codesign and notarytool need it open.
 
 Then:
 
-1. Check out the same release commit, clean.
-2. Copy `packaging/dist/<version>/` from the Windows build machine into the checkout. The script refuses to run without its `SHA256SUMS` and checks that the Windows build's source-manifest hash equals the one computed on the Mac, which proves both machines built the same commit.
+1. Check out the same release commit, clean, with the tag present. When the Mac has no access to the repository, carry it over as a bundle: `git bundle create kbkit.bundle v<version>` on the build machine includes the tag, and `git clone kbkit.bundle` on the Mac keeps it.
+2. Copy `packaging/dist/<version>/` from the Windows build machine into the checkout. The script refuses to run without its `SHA256SUMS`, verifies the copied Windows and Linux artifacts against it, and checks that the Windows build's tag and source-manifest hash equal the ones computed on the Mac, which proves both machines built the same commit.
 3. Run:
 
 ```

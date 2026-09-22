@@ -15,7 +15,7 @@ pub struct Report {
 }
 
 pub fn estimate_tokens(text: &str) -> usize {
-    if text.is_empty() { 0 } else { std::cmp::max(1, text.len().div_ceil(CHARS_PER_TOKEN)) }
+    text.len().div_ceil(CHARS_PER_TOKEN)
 }
 
 pub struct Reranker {

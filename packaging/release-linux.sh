@@ -9,12 +9,12 @@ mkdir -p "$BUILD"
 cp -r "$SRC/Cargo.toml" "$SRC/Cargo.lock" "$SRC/rust-toolchain.toml" "$SRC/LICENSE" "$SRC/README.md" "$SRC/src" "$SRC/templates" "$SRC/tests" "$BUILD/"
 cd "$BUILD"
 PIN=$(grep -m1 'channel' rust-toolchain.toml | sed -E 's/.*"([^"]+)".*/\1/')
-cargo build --release --locked
 ACTUAL=$(rustc --version | awk '{print $2}')
 if [ "$ACTUAL" != "$PIN" ]; then
   echo "rustc $ACTUAL is not the pinned $PIN; is rustup on PATH ahead of a distro cargo?" >&2
   exit 1
 fi
+cargo build --release --locked
 OUT="$SRC/packaging/dist/$V/linux"
 mkdir -p "$OUT"
 cp target/release/kb README.md LICENSE "$OUT/"

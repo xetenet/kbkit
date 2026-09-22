@@ -3,13 +3,13 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use crate::board::{Board, Fields};
+use crate::board::{Board, Fields, BOARD_FILE};
 use crate::doctor;
 use crate::embed::Embedder;
 use crate::fakeembed::FakeEmbed;
 use crate::hooks;
 use crate::migrate;
-use crate::mlog::MerkleLog;
+use crate::mlog::{MerkleLog, LOG_FILE};
 use crate::registrar;
 use crate::rerank::Reranker;
 use crate::sunset;
@@ -20,7 +20,7 @@ use crate::init;
 use crate::lint;
 use crate::manifest;
 use crate::mcp;
-use crate::paths::{tracked_files, Root, FILE_ARCHIVAL, FILE_INDEX, FILE_PROJECT, FILE_TOPIC};
+use crate::paths::{fmt_utc, lf, tracked_files, Root, FILE_ARCHIVAL, FILE_INDEX, FILE_PROJECT, FILE_TOPIC};
 use crate::search;
 use crate::service::KnowledgeServer;
 use crate::store::Store;
@@ -291,7 +291,9 @@ fn check_integrity(tmp: &Path, fake: &FakeEmbed) -> Result<Check> {
 }
 
 fn set_state_ages(root: &Root, hours: f64) -> Result<()> {
-    let t = std::time::SystemTime::now() - std::time::Duration::from_secs_f64(hours * 3600.0);
+    let span = std::time::Duration::from_secs_f64(hours.abs() * 3600.0);
+    let now = std::time::SystemTime::now();
+    let t = if hours < 0.0 { now + span } else { now - span };
     for f in crate::paths::STATE_FILES {
         fs::File::options().write(true).open(root.path(f))?.set_modified(t)?;
     }
@@ -303,6 +305,9 @@ fn check_hooks(root: &Root, tmp: &Path) -> Result<Check> {
     set_state_ages(root, 5.0)?;
     let blocked = hooks::stop(root).contains("\"decision\":\"block\"");
     let not_a_record = hooks::stop(&Root { dir: tmp.join("nowhere") }).contains("\"decision\":\"block\"");
+    set_state_ages(root, -1.0)?;
+    let future = hooks::stop(root).contains("in the future");
+    set_state_ages(root, 5.0)?;
     let marker = root.path(hooks::SKIP_MARKER);
     fs::write(&marker, (chrono::Utc::now() + chrono::Duration::hours(1)).to_rfc3339())?;
     let skipped = hooks::stop(root).is_empty();
@@ -321,21 +326,35 @@ fn check_hooks(root: &Root, tmp: &Path) -> Result<Check> {
     let installed = hooks::installed_for(root, &settings);
     fs::write(&settings, "[]")?;
     let malformed = hooks::install_claude_code(root, &settings).is_err();
-    let red = blocked && malformed && not_a_record;
-    let green = fresh && skipped && start_ok && pre.contains("UNFILED STATE") && post.contains("PostCompact") && added.len() == 4 && replaced.is_empty() && again_added.is_empty() && again_replaced.is_empty() && installed;
-    Ok(check("hooks.start+stop+compact+install", red, green, "stale files and a missing record both block the stop, malformed settings refused; skip marker honored, §0 and ATTENTION injected, install idempotent, read back, and detected by doctor"))
+    fs::write(&settings, "{}")?;
+    let (reinstalled, _) = hooks::install_claude_code(root, &settings)?;
+    let red = blocked && future && malformed && not_a_record;
+    let green = fresh && skipped && start_ok && pre.contains("UNFILED STATE") && post.contains("PostCompact") && added.len() == 4 && replaced.is_empty() && again_added.is_empty() && again_replaced.is_empty() && installed && reinstalled.len() == 4;
+    Ok(check("hooks.start+stop+compact+install", red, green, "stale files, a future-dated file, and a missing record all block the stop, malformed settings refused; skip marker honored, §0 and ATTENTION injected, install idempotent and read back"))
 }
 
-fn check_board(root: &Root) -> Result<Check> {
+fn check_board(root: &Root, tmp: &Path) -> Result<Check> {
+    let bad_dir = tmp.join("badboard");
+    fs::create_dir_all(&bad_dir)?;
+    fs::write(bad_dir.join(BOARD_FILE), "{\"sessions\":{\"s1\":\"x\"},\"claims\":{},\"captures\":[]}")?;
+    let bad_shape = Board::open(&bad_dir).is_err();
     let mut b = Board::open(&root.dir)?;
     let bad_status = b.upsert("s1", "t1", Some("flying"), &Fields::default()).is_err();
     b.upsert("s1", "t1", Some("building"), &Fields { title: Some("thread one"), ..Fields::default() })?;
     let none = b.claim("s1", &["src/a.rs".into()], "editing", 60)?;
     let conflict = b.claim("s2", &["./src//sub/../a.rs".into()], "also editing", 60)?;
-    b.claim("s3", &["src/z.rs".into()], "expired", -1)?;
+    let absolute = root.dir.canonicalize()?.join("src").join("a.rs").to_string_lossy().to_string();
+    let abs_conflict = b.claim("s5", &[absolute], "absolute form", 60)?;
+    b.release("s5", &[]);
+    b.claim("s3", &["src/z.rs".into()], "expired", 60)?;
     let overflow = b.claim("s4", &["x".into()], "", i64::MAX).is_err();
+    let non_positive = b.claim("s4", &["x".into()], "", 0).is_err();
     let ghost_before = Board::open(&root.dir)?.session_threads("ghost").is_empty();
     b.save()?;
+    let bp = root.path(BOARD_FILE);
+    let mut raw: serde_json::Value = serde_json::from_slice(&fs::read(&bp)?)?;
+    raw["claims"]["s3"]["expires_at"] = serde_json::json!(fmt_utc(&(chrono::Utc::now() - chrono::Duration::hours(1))));
+    fs::write(&bp, serde_json::to_vec_pretty(&raw)?)?;
     let reopened = Board::open(&root.dir)?;
     let pruned = reopened.session_claims("s3").is_empty() && !reopened.session_claims("s2").is_empty();
     let mut b = Board::open(&root.dir)?;
@@ -348,9 +367,9 @@ fn check_board(root: &Root) -> Result<Check> {
     b.save()?;
     let reopened = Board::open(&root.dir)?;
     let html = reopened.render_html();
-    let red = bad_status && !conflict.is_empty() && overflow && !ghost;
+    let red = bad_shape && bad_status && !conflict.is_empty() && !abs_conflict.is_empty() && overflow && non_positive && !ghost;
     let green = none.is_empty() && pruned && replied && seen && ghost_before && reopened.session_threads("ghost").is_empty() && html.contains("thread one") && reopened.session_threads("s1")[0]["status"] == serde_json::json!("done");
-    Ok(check("board.threads+claims", red, green, "invalid status, a normalized cross-session claim, an overflowing ttl, and a reply to a missing thread all refused without creating a session; expiry prunes, reply/seen work, render shows the thread"))
+    Ok(check("board.threads+claims", red, green, "a malformed board, an invalid status, a normalized cross-session claim in relative and absolute form, an overflowing or non-positive ttl, and a reply to a missing thread all refused without creating a session; expiry prunes, reply/seen work, render shows the thread"))
 }
 
 fn check_sunset(root: &Root) -> Result<Check> {
@@ -358,7 +377,10 @@ fn check_sunset(root: &Root) -> Result<Check> {
     b.upsert("s9", "open-thread", Some("building"), &Fields::default())?;
     b.claim("s9", &["x.md".into()], "", 60)?;
     b.save()?;
+    gitrepo::git_ok(&root.dir, &["add", "-A"])?;
     commit_all(root, "selftest: file the registrar proposal")?;
+    let unknown = sunset::run(root, "s404", &[])?;
+    let unknown_red = !unknown.ok && unknown.steps.iter().any(|s| s.step == "board.session" && s.status == "FAIL");
     let first = sunset::run(root, "s9", &[])?;
     let blocked = !first.ok && first.steps.iter().filter(|s| s.status == "FAIL").all(|s| s.step.starts_with("board.")) && first.steps.iter().filter(|s| s.status == "FAIL").count() == 2;
     let mut b = Board::open(&root.dir)?;
@@ -367,18 +389,64 @@ fn check_sunset(root: &Root) -> Result<Check> {
     b.save()?;
     let r = sunset::run(root, "s9", &[])?;
     let failing: Vec<String> = r.steps.iter().filter(|s| s.status == "FAIL").map(|s| format!("{} ({})", s.step, s.detail)).collect();
-    Ok(check("sunset.checklist", blocked, r.ok, if r.ok { "exactly the two board steps block on a building thread and a held claim; clean session passes".to_string() } else { format!("still failing: {}", failing.join("; ")) }))
+    Ok(check("sunset.checklist", blocked && unknown_red, r.ok, if r.ok { "an unknown session id fails; exactly the two board steps block on a building thread and a held claim; clean session passes".to_string() } else { format!("still failing: {}", failing.join("; ")) }))
+}
+
+fn repo_fail(r: &sunset::Report, suffix: &str, needle: &str) -> bool {
+    r.steps.iter().any(|s| s.step.starts_with("repo.") && s.step.ends_with(suffix) && s.status == "FAIL" && s.detail.contains(needle))
+}
+
+fn check_sunset_repos(root: &Root, tmp: &Path) -> Result<Check> {
+    let up = tmp.join("upstream.git");
+    let work = tmp.join("work");
+    fs::create_dir_all(&up)?;
+    fs::create_dir_all(&work)?;
+    gitrepo::git_ok(&up, &["init", "-q", "--bare"])?;
+    gitrepo::git_ok(&work, &["init", "-q"])?;
+    gitrepo::set_local_identity(&work, "kb selftest", "selftest@localhost")?;
+    fs::write(work.join("a.txt"), "one\n")?;
+    gitrepo::git_ok(&work, &["add", "a.txt"])?;
+    gitrepo::git_ok(&work, &["commit", "-q", "-m", "one"])?;
+    gitrepo::git_ok(&work, &["remote", "add", "origin", &up.to_string_lossy()])?;
+    let work_s = work.to_string_lossy().to_string();
+    let no_upstream = repo_fail(&sunset::run(root, "s9", std::slice::from_ref(&work_s))?, ".pushed", "no upstream");
+    gitrepo::git_ok(&work, &["push", "-q", "-u", "origin", "HEAD"])?;
+    let pushed = sunset::run(root, "s9", std::slice::from_ref(&work_s))?;
+    let clean = pushed.ok && pushed.steps.iter().filter(|s| s.step.starts_with("repo.")).count() == 2;
+    fs::write(work.join("a.txt"), "two\n")?;
+    gitrepo::git_ok(&work, &["commit", "-q", "-am", "two"])?;
+    let ahead = repo_fail(&sunset::run(root, "s9", std::slice::from_ref(&work_s))?, ".pushed", "1 commit(s) ahead");
+    fs::write(work.join("b.txt"), "x")?;
+    let dirty = repo_fail(&sunset::run(root, "s9", std::slice::from_ref(&work_s))?, ".committed", "dirty");
+    gitrepo::git_ok(&work, &["push", "-q"])?;
+    fs::remove_file(work.join("b.txt"))?;
+    let behind = sunset::run(root, "s9", &[work_s])?.ok;
+    let not_repo = repo_fail(&sunset::run(root, "s9", &[tmp.join("nowhere-repo").to_string_lossy().to_string()])?, "", "not a git repository");
+    Ok(check("sunset.repos", no_upstream && ahead && dirty && not_repo, clean && behind, "a repo with no upstream, one ahead of it, a dirty tree, and a non-repo each fail their step; pushed and clean passes"))
 }
 
 fn check_doctor(root: &Root, tmp: &Path) -> Result<Check> {
     let (lines, ok) = doctor::run(root, &doctor::Opts { embed_url: Some("http://127.0.0.1:9".into()), rerank_url: None, settings: Some(tmp.join("settings.json")) })?;
     let embed_missing = lines.iter().any(|l| l.check == "embed.endpoint" && l.status == "MISSING");
     let git_ok = lines.iter().any(|l| l.check == "git" && l.status == "OK");
+    let harness_ok = lines.iter().any(|l| l.check == "harness.claude-code" && l.status == "OK");
     gitrepo::git_ok(&root.dir, &["remote", "add", "origin", "https://example.invalid/x.git"])?;
     let (lines2, ok2) = doctor::run(root, &doctor::Opts { embed_url: None, rerank_url: None, settings: Some(tmp.join("settings.json")) })?;
     gitrepo::git_ok(&root.dir, &["remote", "remove", "origin"])?;
     let remote_fail = lines2.iter().any(|l| l.check == "record.verify" && l.status == "DRIFT" && l.detail.contains("origin"));
-    Ok(check("doctor.checks", remote_fail && !ok2 && embed_missing, ok && git_ok, "a remote fails the run and a dead endpoint is MISSING; clean root passes with git OK"))
+    let corpus = Root { dir: tmp.join("corpus").canonicalize()? };
+    let store_opts = doctor::Opts { embed_url: None, rerank_url: None, settings: Some(tmp.join("settings.json")) };
+    let (l3, _) = doctor::run(&corpus, &store_opts)?;
+    let status = |lines: &[doctor::Line], check: &str| lines.iter().find(|l| l.check == check).map(|l| l.status.clone()).unwrap_or_default();
+    let store_ok = status(&l3, "store.chunks") == "OK" && status(&l3, "store.lexical") == "OK" && status(&l3, "store.dense") == "OK" && status(&l3, "store.log") == "OK";
+    let lp = Store::at(&corpus.dir).dir.join(LOG_FILE);
+    let orig = fs::read(&lp)?;
+    let text = String::from_utf8_lossy(&orig).to_string();
+    fs::write(&lp, text.replacen("\"kind\":\"", "\"kind\":\"Z", 1))?;
+    let (l4, ok4) = doctor::run(&corpus, &store_opts)?;
+    fs::write(&lp, &orig)?;
+    let log_fail = status(&l4, "store.log") == "FAIL" && !ok4;
+    Ok(check("doctor.checks", remote_fail && !ok2 && embed_missing && log_fail, ok && git_ok && harness_ok && store_ok, "a remote fails the record run, a dead endpoint is MISSING, an edited ingest log fails the store run; clean root passes with git and the installed hooks OK, clean store passes all four index checks"))
 }
 
 fn check_migrate(root: &Root, tmp: &Path) -> Result<Check> {
@@ -395,13 +463,23 @@ fn check_migrate(root: &Root, tmp: &Path) -> Result<Check> {
     let out_of_range = migrate::verdict(root, &f.name, 7, &[9], "selftest").is_err();
     fs::write(&src, "different content\n")?;
     let refused = migrate::freeze(root, &src).is_err();
-    let bad_name = migrate::sample(root, "../x", 3, 7).is_err() && migrate::sample(root, &f.name, 3, 0).is_err();
-    Ok(check("migrate.freeze+sample+verdict", refused && out_of_range && bad_name, deterministic && counted, "re-freezing changed content, an out-of-range miss, a path-shaped name, and seed 0 refused; sample deterministic per seed, misses counted"))
+    let bad_name = migrate::sample(root, "../x", 3, 7).is_err() && migrate::sample(root, &f.name, 3, 0).is_err() && migrate::sample(root, &f.name, 0, 7).is_err();
+    let twice = migrate::verdict(root, &f.name, 7, &[1], "someone else").is_err();
+    Ok(check("migrate.freeze+sample+verdict", refused && out_of_range && bad_name && twice, deterministic && counted, "re-freezing changed content, an out-of-range miss, a path-shaped name, seed 0, n 0, and a second verdict on a judged sample refused; sample deterministic per seed, misses counted"))
 }
 
 fn check_registrar(root: &Root, tmp: &Path) -> Result<Check> {
-    let run = registrar::run(root, &registrar::Opts { deep: false, model_url: None, model: "x".into(), transcripts: vec![tmp.join("corpus")], window_hours: 24.0 })?;
-    let report_ok = run.report_path.exists() && run.not_done.iter().any(|n| n.contains("model-url")) && fs::read_to_string(&run.report_path)?.contains("NOT checked this run");
+    let transcripts = tmp.join("transcripts");
+    fs::create_dir_all(&transcripts)?;
+    fs::write(transcripts.join("a-note.txt"), format!("plain line\n{}\nanother plain line\n", fake_pem()))?;
+    fs::write(transcripts.join("z-big.txt"), "filler line for the harvest cap\n".repeat(8000))?;
+    let h = registrar::harvest(std::slice::from_ref(&transcripts), 24.0);
+    let harvest_ok = h.files == 2 && h.secret_lines == 1 && !h.text.contains("PRIVATE KEY") && h.text.contains("another plain line") && h.truncated && h.text.len() <= registrar::MAX_HARVEST_BYTES;
+    let run = registrar::run(root, &registrar::Opts { deep: false, model_url: None, model: "x".into(), transcripts: vec![transcripts], window_hours: 24.0 })?;
+    let report = fs::read_to_string(&run.report_path)?;
+    let report_ok = run.not_done.iter().any(|n| n.contains("model-url")) && report.contains("NOT checked this run") && report.contains("1 key-shaped line(s) withheld") && report.contains("truncated");
+    let pp = root.path(FILE_PROJECT);
+    fs::write(&pp, lf(&fs::read_to_string(&pp)?).replace('\n', "\r\n"))?;
     let proposals = tmp.join("proposals.json");
     fs::write(&proposals, serde_json::json!({ "proposals": [
         { "file": "STATE_BY_PROJECT.md", "after": "### Open items, gated on selftest", "bullet": "- 2026-01-02: registrar selftest proposal, kept.", "why": "test" },
@@ -412,11 +490,14 @@ fn check_registrar(root: &Root, tmp: &Path) -> Result<Check> {
     ] }).to_string().replace("{}", &crate::paths::today()))?;
     let a = registrar::apply(root, &proposals)?;
     let topic = fs::read_to_string(root.path(FILE_TOPIC))?;
-    let project = fs::read_to_string(root.path(FILE_PROJECT))?;
+    let project_bytes = fs::read(&pp)?;
+    let crlf_kept = project_bytes.windows(2).filter(|w| w == b"\r\n").count() == project_bytes.iter().filter(|&&b| b == b'\n').count();
+    let project = String::from_utf8_lossy(&project_bytes).to_string();
+    fs::write(&pp, lf(&project))?;
     let refused = registrar::apply(root, a.rejected_path.as_ref().unwrap()).err().map(|e| e.to_string().contains("never applied")).unwrap_or(false);
     let red = a.rejected.len() == 4 && a.rejected_path.is_some() && !topic.contains("§99.9") && !project.contains("injected into §0") && refused;
-    let green = a.applied.len() == 1 && project.contains("registrar selftest proposal") && report_ok && lint_errors(root)? == 0;
-    Ok(check("registrar.run+apply", red, green, "bad anchor, lint-breaking, §0-targeted, and undated proposals rejected with the file restored, and the rejected file is refused by name; good proposal lands, report ends with NOT checked"))
+    let green = a.applied.len() == 1 && project.contains("registrar selftest proposal") && crlf_kept && harvest_ok && report_ok && lint_errors(root)? == 0;
+    Ok(check("registrar.run+apply", red, green, "bad anchor, lint-breaking, §0-targeted, and undated proposals rejected with the file restored, and the rejected file is refused by name; key-shaped line withheld and the bundle capped, good proposal lands in a CRLF file with its line endings kept, report ends with NOT checked"))
 }
 
 fn check_mlog(tmp: &Path) -> Result<Check> {
@@ -443,7 +524,12 @@ fn check_mlog(tmp: &Path) -> Result<Check> {
     fs::write(&lp, &text)?;
     let restored = MerkleLog::open(&lp)?.verify().is_ok();
     let float_refused = MerkleLog::open(&lp)?.append_with("ingest", &serde_json::json!({ "x": 1.5 }), &cfg, 1004, 40).is_err();
-    Ok(check("mlog.chain+proof", broken && !wrong_leaf && mono_back && refused_hex && tail && float_refused, n == 3 && included && restored, "edited payload, non-hex hash, partial tail, non-advancing mono, and a float payload all refused or surfaced; chain, proof, and restore verify"))
+    let mut first = MerkleLog::open(&lp)?;
+    let mut second = MerkleLog::open(&lp)?;
+    first.append_with("ingest", &serde_json::json!({ "path": "z.md", "chunks": 1 }), &cfg, 1005, 50)?;
+    let overtaken = second.append_with("ingest", &serde_json::json!({ "path": "w.md", "chunks": 1 }), &cfg, 1006, 60).is_err();
+    let four = MerkleLog::open(&lp)?.verify().map(|(n, _)| n == 4).unwrap_or(false);
+    Ok(check("mlog.chain+proof", broken && !wrong_leaf && mono_back && refused_hex && tail && float_refused && overtaken, n == 3 && included && restored && four, "edited payload, non-hex hash, partial tail, non-advancing mono, a float payload, and an append over another writer's entry all refused or surfaced; chain, proof, and restore verify"))
 }
 
 fn check_rerank(tmp: &Path, fake: &FakeEmbed) -> Result<Check> {
@@ -497,12 +583,13 @@ fn run_in(tmp: &Path) -> Result<Vec<Check>> {
     checks.push(check_ingest_fatal(tmp)?);
     checks.push(check_rerank(tmp, &fake)?);
     checks.push(check_hooks(&root, tmp)?);
-    checks.push(check_board(&root)?);
+    checks.push(check_board(&root, tmp)?);
     checks.push(check_doctor(&root, tmp)?);
     checks.push(check_migrate(&root, tmp)?);
     checks.push(check_registrar(&root, tmp)?);
     checks.push(check_mlog(tmp)?);
     checks.push(check_sunset(&root)?);
+    checks.push(check_sunset_repos(&root, tmp)?);
     Ok(checks)
 }
 

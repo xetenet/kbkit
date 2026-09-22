@@ -3,7 +3,7 @@ use serde_json::{json, Map, Value};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use crate::paths::{atomic_write, fmt_utc, now_utc, parse_utc, to_slash, today};
+use crate::paths::{atomic_write, display_path, fmt_utc, now_utc, parse_utc, to_slash, today};
 
 pub const BOARD_FILE: &str = "board.json";
 pub const STATUSES: [&str; 9] = ["idea", "design", "planned", "building", "built", "committed", "live", "done", "blocked"];
@@ -23,10 +23,22 @@ pub struct Fields<'a> {
     pub rec: Option<&'a str>,
 }
 
+fn same_path(a: &str, b: &str) -> bool {
+    if cfg!(windows) { a.eq_ignore_ascii_case(b) } else { a == b }
+}
+
 fn normalize_path(root: &Path, p: &str) -> String {
-    let slashed = p.replace('\\', "/");
+    let slashed = display_path(Path::new(&p.replace('\\', "/")));
     let path = Path::new(&slashed);
-    let rel = if path.is_absolute() { path.strip_prefix(root).map(|r| r.to_path_buf()).unwrap_or_else(|_| path.to_path_buf()) } else { path.to_path_buf() };
+    let rel = if path.is_absolute() {
+        let base = display_path(root);
+        match (slashed.get(..base.len()), slashed.get(base.len()..)) {
+            (Some(head), Some(tail)) if same_path(head, &base) && tail.starts_with('/') => PathBuf::from(&tail[1..]),
+            _ => path.to_path_buf(),
+        }
+    } else {
+        path.to_path_buf()
+    };
     let mut parts: Vec<String> = Vec::new();
     for c in rel.components() {
         match c {
@@ -55,6 +67,21 @@ impl Board {
         let data = if path.exists() { serde_json::from_slice(&fs::read(&path)?)? } else { json!({ "sessions": {}, "claims": {}, "captures": [] }) };
         if !data.is_object() {
             bail!("{} is not a JSON object", path.display());
+        }
+        let mut data = data;
+        for key in ["sessions", "claims"] {
+            let v = data.as_object_mut().unwrap().entry(key).or_insert(json!({}));
+            match v.as_object() {
+                Some(o) => {
+                    if let Some((k, _)) = o.iter().find(|(_, v)| !v.is_object()) {
+                        bail!("{}: {key}.{k} is not a JSON object", path.display());
+                    }
+                }
+                None => bail!("{}: {key} is not a JSON object", path.display()),
+            }
+        }
+        if !data.as_object_mut().unwrap().entry("captures").or_insert(json!([])).is_array() {
+            bail!("{}: captures is not a JSON array", path.display());
         }
         let root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
         let mut me = Board { path, root, data };
@@ -147,6 +174,9 @@ impl Board {
         if norm.is_empty() {
             bail!("no usable path to claim");
         }
+        if ttl_min <= 0 {
+            bail!("ttl {ttl_min} minutes would expire the claim before it is written; use 1 or more");
+        }
         let mut conflicts = Vec::new();
         for (other, c) in self.data["claims"].as_object().unwrap() {
             if other == session {
@@ -192,6 +222,10 @@ impl Board {
 
     pub fn session_claims(&self, session: &str) -> Vec<String> {
         self.data["claims"][session]["paths"].as_array().map(|a| a.iter().filter_map(|v| v.as_str().map(|s| s.to_string())).collect()).unwrap_or_default()
+    }
+
+    pub fn has_session(&self, session: &str) -> bool {
+        self.data["sessions"].get(session).is_some()
     }
 
     pub fn session_threads(&self, session: &str) -> Vec<Value> {

@@ -32,6 +32,9 @@ pub fn freeze(root: &Root, source: &Path) -> Result<Frozen> {
     let sha = digest_bytes(&bytes);
     let fp = root.path(FROZEN_FILE);
     let mut frozen: Value = if fp.exists() { serde_json::from_slice(&fs::read(&fp)?)? } else { json!({}) };
+    if !frozen.is_object() {
+        bail!("{} is not a JSON object", fp.display());
+    }
     if dest.exists() {
         if fs::read(&dest)? != bytes {
             bail!("{} already exists with different content; a frozen original is never overwritten", dest.display());
@@ -61,10 +64,16 @@ pub fn sample(root: &Root, name: &str, n: usize, seed: u64) -> Result<Value> {
     if seed == 0 {
         bail!("seed must be 1 or more");
     }
+    if n == 0 {
+        bail!("n must be 1 or more");
+    }
     let src = root.path(ARCHIVE_DIR).join(name);
     let bytes = fs::read(&src).with_context(|| format!("{} is not frozen; run kb migrate freeze first", src.display()))?;
     let fp = root.path(FROZEN_FILE);
     let frozen: Value = if fp.exists() { serde_json::from_slice(&fs::read(&fp)?)? } else { json!({}) };
+    if !frozen.is_object() {
+        bail!("{} is not a JSON object", fp.display());
+    }
     let sha = digest_bytes(&bytes);
     if frozen[name]["sha256"] != json!(sha) {
         bail!("{} does not match the hash recorded when it was frozen", src.display());
@@ -115,7 +124,16 @@ pub fn verdict(root: &Root, name: &str, seed: u64, misses: &[usize], checker: &s
     checked_name(name)?;
     let sp = root.path(ARCHIVE_DIR).join(format!("{name}.sample-{seed}.json"));
     let mut s: Value = serde_json::from_slice(&fs::read(&sp).with_context(|| format!("no sample {}; run kb migrate sample first", sp.display()))?)?;
+    if !s.is_object() {
+        bail!("{} is not a JSON object", sp.display());
+    }
     let total = s["passages"].as_array().map(|a| a.len()).unwrap_or(0);
+    if total == 0 {
+        bail!("{} holds no passages; nothing to judge", sp.display());
+    }
+    if !s["verdict"].is_null() {
+        bail!("{} already carries a verdict by {}; a second check draws a new seed", sp.display(), s["verdict"]["checker"].as_str().unwrap_or("?"));
+    }
     for m in misses {
         if *m == 0 || *m > total {
             bail!("miss #{m} is outside 1..={total}");

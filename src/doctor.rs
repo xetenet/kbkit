@@ -8,7 +8,7 @@ use crate::gitrepo;
 use crate::hooks;
 use crate::manifest;
 use crate::mlog::{MerkleLog, LOG_FILE};
-use crate::paths::{Root, FILE_ARCHIVAL};
+use crate::paths::{display_path, Root, FILE_ARCHIVAL};
 use crate::rerank::Reranker;
 use crate::store::Store;
 use crate::vindex::VectorIndex;
@@ -36,10 +36,10 @@ fn run_cmd(cmd: &str, args: &[&str]) -> Option<String> {
 
 fn machine(path: &Path) -> (Option<f64>, Option<f64>) {
     if cfg!(windows) {
-        let drive: String = path.to_string_lossy().chars().take(1).collect();
-        let script = format!("$d=(Get-PSDrive -Name '{drive}' -ErrorAction SilentlyContinue).Free; $m=(Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory; \"$d $m\"");
+        let drive: String = display_path(&path.canonicalize().unwrap_or_else(|_| path.to_path_buf())).chars().take(1).collect();
+        let script = format!("$d=(Get-PSDrive -Name '{drive}' -ErrorAction SilentlyContinue).Free; $m=(Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory; \"$d|$m\"");
         let out = run_cmd("powershell.exe", &["-NoProfile", "-Command", &script]).unwrap_or_default();
-        let mut it = out.split_whitespace();
+        let mut it = out.trim().split('|');
         let disk = it.next().and_then(|s| s.parse::<f64>().ok()).map(|b| b / 1_073_741_824.0);
         let ram = it.next().and_then(|s| s.parse::<f64>().ok()).map(|b| b / 1_073_741_824.0);
         (disk, ram)
@@ -78,6 +78,7 @@ pub fn run(root: &Root, o: &Opts) -> Result<(Vec<Line>, bool)> {
             }
         }
         match hooks::newest_state_age_hours(root) {
+            Some(a) if a < 0.0 => line(&mut out, "record.cadence", "WARN", "newest state file's modification time is in the future; clock skew or a copied file"),
             Some(a) if a < hooks::STALE_HOURS => line(&mut out, "record.cadence", "OK", format!("newest state file {a:.1}h old")),
             Some(a) => line(&mut out, "record.cadence", "WARN", format!("newest state file {a:.1}h old")),
             None => line(&mut out, "record.cadence", "WARN", "no state files"),

@@ -3,6 +3,7 @@ set -eu
 cd "$(dirname "$0")/.."
 : "${SIGN_IDENTITY:?set SIGN_IDENTITY to the Developer ID Application identity, e.g. 'Developer ID Application: XETENET LLC (TEAMID)'}"
 : "${NOTARY_PROFILE:?set NOTARY_PROFILE to the notarytool keychain profile created with: xcrun notarytool store-credentials}"
+git rev-parse --git-dir >/dev/null 2>&1 || { echo "not a git checkout; release from a clone that carries the tag" >&2; exit 1; }
 if [ -n "$(git status --porcelain)" ]; then
   echo "working tree is dirty; check out the release commit cleanly first" >&2
   exit 1
@@ -19,13 +20,16 @@ if [ ! -f "$OUT/SHA256SUMS" ]; then
   echo "$OUT/SHA256SUMS is missing: copy packaging/dist/$VERSION/ from the Windows build machine first (see RELEASE.md)" >&2
   exit 1
 fi
+RECORDED_TAG=$(python3 -c "import json;print(json.load(open('$OUT/RELEASE-MANIFEST.json'))['tag'])")
+[ "$RECORDED_TAG" = "$TAG" ] || { echo "this checkout is $TAG but the Windows build recorded $RECORDED_TAG; clone from a bundle that carries the tag" >&2; exit 1; }
+(cd "$OUT" && grep -E "kbkit-$VERSION-(windows|linux)-" SHA256SUMS | shasum -a 256 -c -) || { echo "the copied Windows or Linux artifact does not match SHA256SUMS; copy packaging/dist/$VERSION/ again" >&2; exit 1; }
 STAGE="$OUT/macos-stage"
 DMG="$OUT/kbkit-$VERSION-macos-arm64.dmg"
-mkdir -p "$STAGE"
 PIN=$(grep -m1 'channel' rust-toolchain.toml | sed -E 's/.*"([^"]+)".*/\1/')
-cargo build --release --locked
 ACTUAL=$(rustc --version | awk '{print $2}')
 [ "$ACTUAL" = "$PIN" ] || { echo "rustc $ACTUAL is not the pinned $PIN" >&2; exit 1; }
+mkdir -p "$STAGE"
+cargo build --release --locked
 SRC_HASH=$(./target/release/kb manifest source --dir . 2>&1 >/dev/null | awk '{print $4}')
 [ "${#SRC_HASH}" -eq 64 ] || { echo "could not compute the source manifest hash" >&2; exit 1; }
 RECORDED=$(python3 -c "import json;print(json.load(open('$OUT/RELEASE-MANIFEST.json'))['source_manifest_sha256'])")

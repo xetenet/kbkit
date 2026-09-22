@@ -25,7 +25,10 @@ pub fn newest_state_age_hours(root: &Root) -> Option<f64> {
             newest = Some(newest.map(|n| n.max(t)).unwrap_or(t));
         }
     }
-    newest.map(|n| n.elapsed().map(|d| d.as_secs_f64() / 3600.0).unwrap_or(0.0))
+    newest.map(|n| match n.elapsed() {
+        Ok(d) => d.as_secs_f64() / 3600.0,
+        Err(e) => -(e.duration().as_secs_f64() / 3600.0),
+    })
 }
 
 pub fn section_zero(root: &Root) -> String {
@@ -71,7 +74,7 @@ fn block(reason: &str, short: &str) -> String {
 
 pub fn stop(root: &Root) -> String {
     if let Err(e) = root.require() {
-        return block(&format!("record check failed: {e}; fix the root or place a .kb-skip-until marker"), "record check failed");
+        return block(&format!("record check failed: {e}; the hook must point at a record root"), "record check failed");
     }
     if skip_active(root) {
         return String::new();
@@ -81,6 +84,7 @@ pub fn stop(root: &Root) -> String {
             let h = (age * 10.0).round() / 10.0;
             block(&format!("state files {h}h stale: file this session's changes per ARCHIVAL_PROTOCOL.md, commit, then stop"), &format!("state files {h}h stale - filing"))
         }
+        Some(age) if age < 0.0 => block("the newest state file's modification time is in the future (clock skew, or a file copied from another machine); re-save it after filing so the cadence can be checked", "state file dated in the future"),
         Some(_) => String::new(),
         None => block("no state file could be read; the cadence cannot be checked", "state files unreadable"),
     }
@@ -88,7 +92,7 @@ pub fn stop(root: &Root) -> String {
 
 pub fn compact(root: &Root, phase: &str) -> Result<String> {
     root.require()?;
-    let age = newest_state_age_hours(root).map(|a| format!("{a:.1}h ago")).unwrap_or_else(|| "unknown".into());
+    let age = newest_state_age_hours(root).map(|a| if a < 0.0 { "at a time in the future (clock skew)".to_string() } else { format!("{a:.1}h ago") }).unwrap_or_else(|| "unknown".into());
     Ok(match phase {
         "pre" => format!("RECORD COMPACTION GUARDRAIL: the state files were last updated {age}. In the summary, add a section headed UNFILED STATE listing, verbatim and specifically, everything from this session not yet filed into STATE_BY_PROJECT.md / STATE_BY_TOPIC.md / STATE_INDEX.md / STATE_LINEAGE.md: decisions, identifiers touched, commit state (repo, branch, hash, pushed or not), items blocked or found wrong, open questions. If everything is filed, write UNFILED STATE: none. Never drop an identifier or a branch name to save space."),
         "post" => json!({ "hookSpecificOutput": { "hookEventName": "PostCompact", "additionalContext": format!("CONTEXT WAS JUST COMPACTED (state files last updated {age}). Before continuing: (1) if the summary has an UNFILED STATE section, file those items per ARCHIVAL_PROTOCOL.md and commit the record; (2) re-open the relevant state file before acting on any identifier; do not act on a summarized one.") } }).to_string(),
@@ -133,8 +137,9 @@ pub fn install_claude_code(root: &Root, settings: &Path) -> Result<(Vec<String>,
             continue;
         }
         list.retain(|e| !mine(e));
+        let removed = before - list.len();
         list.push(json!({ "hooks": [{ "type": "command", "command": cmd, "timeout": 15, "statusMessage": status }] }));
-        if list.len() == before {
+        if removed > 0 {
             replaced.push(event.to_string());
         } else {
             added.push(event.to_string());

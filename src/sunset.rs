@@ -34,12 +34,13 @@ pub fn run(root: &Root, session: &str, repos: &[String]) -> Result<Report> {
     let l = lint::run(root, false)?;
     step(&mut steps, "record.lint", l.errors.is_empty(), format!("{} error(s), {} warning(s)", l.errors.len(), l.warnings.len()));
     match newest_state_age_hours(root) {
+        Some(a) if a < 0.0 => step(&mut steps, "record.filed", false, "newest state file's modification time is in the future; re-save it after filing"),
         Some(a) => step(&mut steps, "record.filed", a < STALE_HOURS, format!("newest state file updated {a:.1}h ago")),
         None => step(&mut steps, "record.filed", false, "no state file found"),
     }
     if gitrepo::is_repo(&root.dir) {
-        let dirty = gitrepo::git_ok(&root.dir, &["status", "--porcelain", "--untracked-files=no"])?;
-        step(&mut steps, "record.committed", dirty.trim().is_empty(), if dirty.trim().is_empty() { "tracked files clean".to_string() } else { format!("uncommitted: {}", dirty.lines().map(|l| l.trim()).collect::<Vec<_>>().join("; ")) });
+        let dirty = gitrepo::git_ok(&root.dir, &["status", "--porcelain"])?;
+        step(&mut steps, "record.committed", dirty.trim().is_empty(), if dirty.trim().is_empty() { "clean".to_string() } else { format!("uncommitted: {}", dirty.lines().map(|l| l.trim()).collect::<Vec<_>>().join("; ")) });
         let v = manifest::verify(root)?;
         step(&mut steps, "record.verify", v.clean(), if v.clean() { "clean".to_string() } else { format!("modified {:?} missing {:?} remotes {:?}", v.modified, v.missing, v.remotes) });
         let head = gitrepo::git_ok(&root.dir, &["rev-parse", "--short", "HEAD"]).unwrap_or_else(|_| "none".into());
@@ -67,6 +68,8 @@ pub fn run(root: &Root, session: &str, repos: &[String]) -> Result<Report> {
         }
     }
     let board = Board::open(&root.dir)?;
+    let known = board.has_session(session);
+    step(&mut steps, "board.session", known, if known { format!("session {session} is on the board") } else { format!("session {session} is not on the board; the id is misspelled or the session never registered a thread") });
     let building: Vec<String> = board.session_threads(session).iter().filter(|t| t["status"] == serde_json::json!("building")).filter_map(|t| t["id"].as_str().map(|s| s.to_string())).collect();
     step(&mut steps, "board.threads", building.is_empty(), if building.is_empty() { "no thread left at building".to_string() } else { format!("still building: {}", building.join(", ")) });
     let held = board.session_claims(session);

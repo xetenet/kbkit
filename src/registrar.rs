@@ -33,20 +33,20 @@ pub struct RunOutcome {
     pub lint_errors: usize,
 }
 
-struct Harvest {
-    text: String,
-    files: usize,
-    skipped: usize,
-    secret_lines: usize,
-    truncated: bool,
-    errors: Vec<String>,
+pub struct Harvest {
+    pub text: String,
+    pub files: usize,
+    pub skipped: usize,
+    pub secret_lines: usize,
+    pub truncated: bool,
+    pub errors: Vec<String>,
 }
 
 fn stamp() -> String {
     now_utc().replace([':', '-'], "")
 }
 
-fn harvest(dirs: &[PathBuf], window_hours: f64) -> Harvest {
+pub fn harvest(dirs: &[PathBuf], window_hours: f64) -> Harvest {
     let cutoff = std::time::SystemTime::now() - Duration::from_secs_f64(window_hours * 3600.0);
     let mut h = Harvest { text: String::new(), files: 0, skipped: 0, secret_lines: 0, truncated: false, errors: vec![] };
     for d in dirs {
@@ -249,7 +249,13 @@ pub fn apply(root: &Root, proposals: &Path) -> Result<ApplyOutcome> {
             out.insert(hits[0] + 1, &bullet);
             let nl = if crlf { "\r\n" } else { "\n" };
             atomic_write(&path, (out.join(nl) + nl).as_bytes())?;
-            let l = lint::run(root, false)?;
+            let l = match lint::run(root, false) {
+                Ok(l) => l,
+                Err(e) => {
+                    atomic_write(&path, &original)?;
+                    bail!("lint could not run after insert: {e}");
+                }
+            };
             if !l.errors.is_empty() {
                 atomic_write(&path, &original)?;
                 bail!("lint after insert: {}", l.errors.iter().map(|f| format!("{}:{} {}", f.file, f.line, f.msg)).collect::<Vec<_>>().join("; "));

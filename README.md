@@ -34,7 +34,7 @@ Requirements: git on PATH. Nothing else. The only network use is the endpoints y
 
 `MANIFEST.json` in the record lists the SHA-256 of every rule document and hook as installed. `kb verify` recomputes them and reports any file that changed. The manifest's own hash is printed at install and written into `STATE_BY_TOPIC.md` topic C, so the record carries a dated statement of what its rules were.
 
-For the source tree, `kb manifest source --dir <checkout>` prints a manifest over `src/`, `templates/`, `tests/` (including the golden fixtures and their generator), `Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml`, `LICENSE`, and this README, and prints that manifest's hash to stderr. A release lists that hash. A checkout whose source-manifest hash matches is the code described here, complete.
+For the source tree, `kb manifest source --dir <checkout>` prints a manifest over `src/`, `templates/`, `tests/` (including the golden fixtures and their generator), `Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml`, `LICENSE`, this README, and the five files under `packaging/` (the three release scripts, the downloads page generator, and the runbook), and prints that manifest's hash to stderr. A release lists that hash. A checkout whose source-manifest hash matches is the code described here, complete.
 
 ## Quick start
 
@@ -230,7 +230,7 @@ Why: local models and agent runtimes do not all speak MCP, and two transports ov
 
 ### `hooks`
 
-What: the three harness guards as the binary. Session start emits the record's `§0` block verbatim plus `ATTENTION.md` when it is non-empty; stop blocks when the newest state file is 4 hours old, when the root is not a record, or when no state file can be read, unless `.kb-skip-until` names a future time; compaction adds the UNFILED STATE demand before and the re-file instruction after, and ignores the skip marker. `kb hooks install` writes the four entries with the canonical root path into the harness settings file, replaces an entry for the same root that points at a different binary, and reads the file back before it reports success.
+What: the three harness guards as the binary. Session start emits the record's `§0` block verbatim plus `ATTENTION.md` when it is non-empty; stop blocks when the root is not a record, and otherwise when the newest state file is 4 hours old, dated in the future, or unreadable, unless `.kb-skip-until` names a future time; compaction adds the UNFILED STATE demand before and the re-file instruction after, and ignores the skip marker. `kb hooks install` writes the four entries with the canonical root path into the harness settings file, replaces an entry for the same root that points at a different binary, and reads the file back before it reports success.
 Why: a rule aimed at a model is a request; a hook is a control. The install reads back because a settings key written to the wrong place is a change that did not happen.
 
 ### `board`
@@ -240,7 +240,7 @@ Why: work that other sessions cannot see is work they will redo or collide with.
 
 ### `sunset`
 
-What: the close-out checklist as code for the steps code can check, and as a printed list for the ones it cannot. A repository with no upstream fails the pushed step rather than warning; a branch behind its upstream passes it, since the check is that nothing local is unpushed.
+What: the close-out checklist as code for the steps code can check, and as a printed list for the ones it cannot. A session id the board has never seen fails; a repository with no upstream fails the pushed step rather than warning; a branch behind its upstream passes it, since the check is that nothing local is unpushed.
 Why: a sunset that records only successes is how the next session repeats the failure, and the steps most often skipped, releasing claims and naming the pushed branch, are exactly the mechanical ones.
 
 ### `doctor`
@@ -250,7 +250,7 @@ Why: an install has to be gated on what is actually present. UNVERIFIED is print
 
 ### `migrate`
 
-What: freeze an original under `archive/` with its hash recorded, refuse to re-freeze different content under the same name, draw a deterministic seeded sample of passages of at least the block minimum, and record a verdict with the miss numbers and the checker's name.
+What: freeze an original under `archive/` with its hash recorded, refuse to re-freeze different content under the same name, draw a deterministic seeded sample of passages of at least the block minimum, and record a verdict with the miss numbers and the checker's name, once per sample; a second opinion draws a new seed.
 Why: reorganizing a chronological log is where a model veers most. The tool cannot do the filing, but it can make the original immutable, the sample reproducible, and the miss count something a second session writes rather than the migrating one.
 
 ### `registrar`
