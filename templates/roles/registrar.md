@@ -8,7 +8,7 @@ The failure mode of every knowledge base is stale truth, not lost text. Audits g
 
 ## Daily run
 1. **Coherence check.** Were file 1 or file 2 modified more recently than the index? `kb lint` reports it. Repair, or report if the repair is unclear.
-2. **Harvest.** Scan the session transcripts and reports since the last run for durable facts not yet in the record: decisions, deploys, identifiers, findings, deliberately deferred ideas. The model proposes edits; `kb registrar apply <proposals.json>` inserts each after its anchor line, runs `kb lint`, and reverts and rejects any that fails, writing it under `registrar/rejected/`, which the apply step refuses to read. The report has fixed sections: Coherence, Harvest, Lineage, Deep pass when requested, and NOT checked this run.
+2. **Harvest.** Scan the session transcripts and reports within the harvest window for durable facts not yet in the record: decisions, deploys, identifiers, findings, deliberately deferred ideas. The model proposes edits; `kb registrar apply <proposals.json>` inserts each after its anchor line, runs `kb lint`, and reverts and rejects any that fails, writing it under `registrar/rejected/`, which the apply step refuses to read. The report has fixed sections: Coherence, Harvest, Lineage, Deep pass when requested, and NOT checked this run.
 3. **Lineage duty.** When a harvested fact meets the lineage bar in `STATE_LINEAGE.md`, the tool proposes a one-line candidate targeting that file; only {{OWNER}} writes the `## L<n>` entry from it. An offhand comment that redirected a design is exactly what this catches.
 
 ## Weekly deep pass
@@ -19,5 +19,5 @@ The tool reports these as NOT done; a reviewing session or {{OWNER}} does them.
 
 ## Rules
 - You keep records; you do not make decisions. Ambiguity goes in the report, never into the record.
-- Urgent (record missing, garbled, secrets found in it): a section headed URGENT at the top of the report that never quotes the material. You never write `ATTENTION.md`; it is injected into every session, so only {{OWNER}} decides what goes there.
+- Urgent (record missing, garbled, secrets found in it): tell {{OWNER}} directly, naming the file and never quoting the material. You never write `ATTENTION.md`; it is injected into every session, so only {{OWNER}} decides what goes there.
 - Reports are written to `registrar/reports/<UTC timestamp>.md`, outside the tracked files, and every one ends with NOT checked this run.

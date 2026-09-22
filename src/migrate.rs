@@ -119,6 +119,12 @@ pub fn sample(root: &Root, name: &str, n: usize, seed: u64) -> Result<Value> {
     let rows: Vec<Value> = picked.iter().enumerate().map(|(k, &i)| json!({ "n": k + 1, "line": passages[i].0, "text": passages[i].1 })).collect();
     let out = json!({ "source": name, "sha256": sha, "seed": seed, "requested": n, "passages": rows, "verdict": Value::Null });
     let sp = root.path(ARCHIVE_DIR).join(format!("{name}.sample-{seed}.json"));
+    if let Ok(prev) = fs::read(&sp) {
+        let prev: Value = serde_json::from_slice(&prev).unwrap_or(Value::Null);
+        if !prev["verdict"].is_null() {
+            bail!("{} already carries a verdict; a new check draws a new seed", sp.display());
+        }
+    }
     atomic_write(&sp, &serde_json::to_vec_pretty(&out)?)?;
     Ok(out)
 }

@@ -163,7 +163,26 @@ impl KnowledgeServer {
         let lexical = if store.bm25_path().exists() { Some(Bm25::load(&store.bm25_path())?) } else { None };
         let (vindex, vindex_refused) = if store.vindex_exists() {
             match VectorIndex::load(&store.vindex_dir()) {
-                Ok(v) => (Some(v), None),
+                Ok(mut v) => match crate::machinekey::default_path().and_then(|p| crate::machinekey::load_existing(&p)) {
+                    None => (None, Some("no machine key on this machine, so no vector here can be trusted; run kb ingest here".to_string())),
+                    Some(key) => {
+                        let cfg = config.embed_config_hash();
+                        let bad: Vec<String> = v
+                            .ids()
+                            .iter()
+                            .filter(|id| chunks.get(*id).map(|c| v.signature(id) != Some(crate::vindex::embed_signature(&key, &cfg, &crate::kbtypes::digest_text(&c.text)).as_str())).unwrap_or(true))
+                            .cloned()
+                            .collect();
+                        for id in &bad {
+                            v.remove(id);
+                        }
+                        if v.ids().is_empty() {
+                            (None, Some("no vector in the index was signed on this machine; run kb ingest here".to_string()))
+                        } else {
+                            (Some(v), None)
+                        }
+                    }
+                },
                 Err(e) => (None, Some(short(&e))),
             }
         } else {

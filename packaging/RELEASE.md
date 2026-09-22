@@ -5,7 +5,7 @@ Three artifacts, one downloads page, every file hashed. The source-manifest hash
 ## Before cutting
 
 - `cargo clippy --all-targets` clean, `cargo test` green, `cargo audit` reporting no advisories, `kb selftest` PASS on Windows and on the Linux artifact.
-- The version in `Cargo.toml` is the version being cut, the working tree is clean, and HEAD carries the tag `v<version>`. Every script refuses a dirty tree, a checkout that is not a git repository, and a compiler other than the pinned one, before building; the Windows script also refuses a non-MSVC host toolchain. Each build maps the build user's home directory out of the binary and refuses to package a binary that still names that user. An untagged HEAD is recorded as `untagged-<hash>` in the manifest rather than refused; the macOS script then refuses to run unless its checkout carries the same tag the Windows build recorded.
+- The version in `Cargo.toml` is the version being cut, the working tree is clean, and HEAD carries the tag `v<version>`. `release.sh` and `release-macos.sh` refuse a dirty tree, a checkout that is not a git repository, and a compiler other than the pinned one, before building; `release-linux.sh` is run by `release.sh` and checks only the compiler. The Windows script also refuses a non-MSVC host toolchain. Each build maps the build user's home directory out of the binary and refuses to package a binary that still names that user. An untagged HEAD is recorded as `untagged-<hash>` in the manifest rather than refused; the macOS script then refuses to run unless its checkout carries the same tag the Windows build recorded.
 
 ## Windows and Linux, from the Windows build machine
 

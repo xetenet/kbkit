@@ -184,7 +184,7 @@ pub enum GitCmd {
 pub enum HookCmd {
     #[command(about = "SessionStart: emit ATTENTION.md and section 0")]
     Start,
-    #[command(about = "Stop: block once when the state files are stale")]
+    #[command(about = "Stop: block the first stop when the record is missing or its state files are stale or future-dated")]
     Stop,
     #[command(about = "PreCompact and PostCompact guardrails")]
     Compact {
@@ -234,7 +234,7 @@ pub enum BoardCmd {
     Release { session: String, paths: Vec<String> },
     #[command(about = "List live claims")]
     Claims,
-    #[command(about = "List the owner's unread responses")]
+    #[command(about = "List the owner's unread responses, chat requests, and captured ideas")]
     Inbox,
     #[command(about = "Answer the owner on a thread")]
     Reply { session: String, id: String, #[arg(long)] text: String },
@@ -250,7 +250,7 @@ pub enum MigrateCmd {
     Freeze { file: PathBuf },
     #[command(about = "Draw a seeded sample of passages from a frozen original")]
     Sample { name: String, #[arg(long, default_value_t = 40)] n: usize, #[arg(long, default_value_t = 1)] seed: u64 },
-    #[command(about = "Record the misses found in a sample, once per sample")]
+    #[command(about = "Record the misses found in a sample; a judged sample is never re-judged or re-drawn")]
     Verdict { name: String, #[arg(long, default_value_t = 1)] seed: u64, #[arg(long, default_value = "")] miss: String, #[arg(long)] checker: String },
 }
 
@@ -395,7 +395,7 @@ pub fn run(cli: Cli) -> Result<i32> {
             let rules = IgnoreRules::load(&root.dir, true)?;
             let abs = root.dir.join(&path);
             let is_dir = abs.is_dir() || path.ends_with('/');
-            println!("{}", rules.explain(&to_slash(std::path::Path::new(&path)), is_dir));
+            println!("{}", crate::paths::printable_line(&rules.explain(&to_slash(std::path::Path::new(&path)), is_dir)));
             Ok(0)
         }
         Cmd::Hook { cmd } => match cmd {
@@ -570,7 +570,7 @@ pub fn run(cli: Cli) -> Result<i32> {
             MigrateCmd::Sample { name, n, seed } => {
                 let s = migrate::sample(&root, &name, n, seed)?;
                 for p in s["passages"].as_array().unwrap_or(&vec![]) {
-                    println!("#{} (line {}):\n{}\n", p["n"], p["line"], p["text"].as_str().unwrap_or(""));
+                    println!("#{} (line {}):\n{}\n", p["n"], p["line"], crate::paths::printable(p["text"].as_str().unwrap_or("")));
                 }
                 println!("sample of {} passage(s) from {name} with seed {seed} written to archive/{name}.sample-{seed}.json; have a DIFFERENT session check each one, then run kb migrate verdict", s["passages"].as_array().map(|a| a.len()).unwrap_or(0));
                 Ok(0)
@@ -604,10 +604,10 @@ pub fn run(cli: Cli) -> Result<i32> {
             RegistrarCmd::Apply { proposals } => {
                 let o = registrar::apply(&root, &proposals)?;
                 for a in &o.applied {
-                    println!("applied  {a}");
+                    println!("applied  {}", crate::paths::printable_line(a));
                 }
                 for (l, why) in &o.rejected {
-                    println!("rejected {l}: {why}");
+                    println!("rejected {}: {}", crate::paths::printable_line(l), crate::paths::printable_line(why));
                 }
                 if let Some(p) = &o.rejected_path {
                     println!("rejected proposals written to {}; the apply step never reads that directory", p.display());

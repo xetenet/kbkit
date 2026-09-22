@@ -97,13 +97,25 @@ pub fn atomic_write_like(path: &Path, bytes: &[u8], perms: Option<std::fs::Permi
     let parent = path.parent().context("atomic_write: path has no parent")?;
     std::fs::create_dir_all(parent)?;
     let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-    let tmp = parent.join(format!(".{name}.{}.tmp", std::process::id()));
+    let mut nonce = [0u8; 8];
+    getrandom::getrandom(&mut nonce).map_err(|e| anyhow::anyhow!("no random bytes for a temp name: {e}"))?;
+    let suffix: String = nonce.iter().map(|b| format!("{b:02x}")).collect();
+    let tmp = parent.join(format!(".{name}.{suffix}.tmp"));
     {
-        let mut f = std::fs::File::create(&tmp).with_context(|| format!("create {}", tmp.display()))?;
+        let mut opts = std::fs::OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            if perms.is_some() {
+                opts.mode(0o600);
+            }
+        }
+        let mut f = opts.open(&tmp).with_context(|| format!("create {}", tmp.display()))?;
         f.write_all(bytes)?;
         f.sync_all()?;
         if let Some(p) = perms {
-            let _ = f.set_permissions(p);
+            f.set_permissions(p).with_context(|| format!("set permissions on {}", tmp.display()))?;
         }
     }
     std::fs::rename(&tmp, path).with_context(|| format!("replace {}", path.display()))?;

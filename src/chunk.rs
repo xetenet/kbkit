@@ -128,8 +128,13 @@ pub fn chunk_blocks(blocks: &[Block]) -> Vec<ChunkOut> {
                     cur_len = cur.iter().map(|s| s.chars().count()).sum();
                     fresh = 0;
                     if cur_len + seg_len > CHUNK_MAX {
-                        cur.clear();
-                        cur_len = 0;
+                        let room = CHUNK_MAX - seg_len;
+                        let kept: String = {
+                            let all: Vec<char> = cur.concat().chars().collect();
+                            all[all.len().saturating_sub(room)..].iter().collect()
+                        };
+                        cur = if kept.is_empty() { Vec::new() } else { vec![kept] };
+                        cur_len = cur.iter().map(|s| s.chars().count()).sum();
                     }
                 }
                 cur.push(slice(&chars, a, z));

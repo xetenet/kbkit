@@ -115,15 +115,18 @@ fn chunker_matches_kbforge() {
         for (i, (g, w)) in got.iter().zip(want).enumerate() {
             assert_eq!(g.text, w["text"].as_str().unwrap(), "case {name} chunk {i} text");
             assert_eq!(g.tier.name(), w["tier"].as_str().unwrap(), "case {name} chunk {i} tier");
-            let head: String = g.text.chars().take(40).collect();
-            let opens = |idx: u64| blocks.iter().find(|b| b.i as u64 == idx).map(|b| b.text.contains(&head) || g.text.starts_with(&b.text.chars().take(40).collect::<String>())).unwrap_or(false);
+            let expected = blocks
+                .iter()
+                .find(|b| !b.text.is_empty() && (g.text == b.text || g.text.starts_with(&format!("{}\n\n", b.text))))
+                .or_else(|| blocks.iter().find(|b| !b.text.is_empty() && b.text.contains(g.text.as_str())))
+                .map(|b| b.i as u64);
             let kbf_block = w["meta"]["block"].as_u64().unwrap();
-            if opens(kbf_block) {
+            if expected == Some(kbf_block) {
                 assert_eq!(g.meta.block as u64, kbf_block, "case {name} chunk {i} block");
                 assert_eq!(g.meta.page as u64, w["meta"]["page"].as_u64().unwrap(), "case {name} chunk {i} page");
                 assert_eq!(g.meta.section.as_deref(), w["meta"]["section"].as_str(), "case {name} chunk {i} section");
             } else {
-                assert!(opens(g.meta.block as u64), "case {name} chunk {i}: kbforge carries a stale block {kbf_block}; kbkit must name the block the chunk's text starts in, got {}", g.meta.block);
+                assert_eq!(Some(g.meta.block as u64), expected, "case {name} chunk {i}: kbforge carries a stale block {kbf_block}; kbkit must name the block the chunk's text starts in");
                 let b = blocks.iter().find(|b| b.i == g.meta.block).unwrap();
                 assert_eq!(g.meta.page, b.page, "case {name} chunk {i} page follows its block");
                 assert_eq!(g.meta.section, b.section, "case {name} chunk {i} section follows its block");

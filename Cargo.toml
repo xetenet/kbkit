@@ -1,6 +1,6 @@
 [package]
 name = "kbkit"
-version = "0.1.4"
+version = "0.1.5"
 edition = "2021"
 license = "MIT"
 description = "A project record and its controls for AI coding sessions: state files, lint, secrets scan, git hooks, harness hooks, a board, a local search index with a Merkle ingest log, and read-only MCP and HTTP tools"

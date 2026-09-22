@@ -32,7 +32,7 @@ If any line is "no" or "don't know", the honest status is **UNVERIFIED** and the
 ## B. What a "verified" line must contain when filed
 
 1. The command or procedure that produced the evidence, runnable by another session.
-2. Input provenance: commit hash, file hash, build id, or address plus block, and that it was fresh.
+2. Input provenance: commit hash, file hash, build id, or identifier plus version, and that it was fresh.
 3. The red run: when and how the check was observed failing, or the explicit note that it never has been.
 4. The reference and why it is independent.
 5. Scope: the paths and entry points covered, and the ones explicitly not covered.

@@ -67,9 +67,14 @@ pub fn start(root: &Root) -> Result<String> {
         ctx.push('\n');
     }
     let tail = format!("Working agreement: read {}/WORKING_AGREEMENT.md and ARCHIVAL_PROTOCOL.md before editing the record.", to_slash(&root.dir));
-    if ctx.chars().count() + tail.chars().count() > MAX_START_CHARS {
-        let keep = MAX_START_CHARS.saturating_sub(tail.chars().count() + 200);
-        ctx = ctx.chars().take(keep).collect();
+    let units = |s: &str| s.encode_utf16().count();
+    if units(&ctx) + units(&tail) > MAX_START_CHARS {
+        let budget = MAX_START_CHARS.saturating_sub(units(&tail) + 250);
+        let mut used = 0usize;
+        ctx = ctx.chars().take_while(|c| {
+            used += c.len_utf16();
+            used <= budget
+        }).collect();
         ctx.push_str("\n[TRUNCATED: ATTENTION.md and §0 together exceed what the harness accepts at session start; read STATE_BY_PROJECT.md §0 and ATTENTION.md in full now.]\n");
     }
     ctx.push_str(&tail);

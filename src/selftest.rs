@@ -161,7 +161,7 @@ fn check_init_rerun(root: &Root) -> Result<Check> {
     fs::create_dir_all(&foreign)?;
     gitrepo::git_ok(&foreign, &["init", "-q"])?;
     gitrepo::git_ok(&foreign, &["remote", "add", "origin", "https://example.invalid/x.git"])?;
-    let remote_refused = init::run(&Root { dir: foreign.clone() }, &quiet).is_err() && !foreign.join("ARCHIVAL_PROTOCOL.md").exists();
+    let remote_refused = init::run(&Root { dir: foreign.clone() }, &quiet).err().map(|e| e.to_string().contains("remote")).unwrap_or(false) && !foreign.join("ARCHIVAL_PROTOCOL.md").exists();
     let red = code == 1 && before == after && remote_refused;
     fs::write(&p, orig)?;
     let green = init::run(root, &quiet)? == 0 && fs::read(root.path("MANIFEST.json"))? == before;
@@ -214,14 +214,16 @@ fn check_dense_ingest(tmp: &Path, fake: &FakeEmbed) -> Result<Check> {
     let second = ingest::run(&corpus, &opts)?;
     let foreign = ingest::Opts { key_file: Some(tmp.join("other-machine.key")), ..ingest::Opts { embed_url: Some(fake.url.clone()), embed_model: "fake".into(), query_instruct: String::new(), rerank_url: None, retry_base_secs: 0, include_privileged: false, key_file: None } };
     let third = ingest::run(&corpus, &foreign)?;
+    let foreign_search = search::run(&corpus.canonicalize()?, "Kepler wrote three laws", &search::Opts { k: 3, full: false })?;
+    let foreign_refused = foreign_search.retrieval != "hybrid";
     let fourth = ingest::run(&corpus, &opts)?;
     let answer = search::run(&corpus.canonicalize()?, "Kepler wrote three laws", &search::Opts { k: 3, full: false })?;
     let top = answer.passages.first();
     let top_is_three = top.map(|p| p.doc.ends_with("three.md")).unwrap_or(false);
     let dense_ranked = top.map(|p| p.ranks.contains_key("dense")).unwrap_or(false);
-    let red = first.embed_failed.len() == 1 && first.files_excluded == 1 && !first.clean() && third.embed_reused == 0 && third.embedded == first.embedded;
+    let red = first.embed_failed.len() == 1 && first.files_excluded == 1 && !first.clean() && third.embed_reused == 0 && third.embedded == first.embedded && foreign_refused;
     let green = first.embedded >= 3 && second.embedded == 0 && second.embed_reused == first.embedded && fourth.embed_reused == 0 && top_is_three && dense_ranked && answer.retrieval == "hybrid";
-    Ok(check("ingest.dense+reuse+search", red, green, format!("poison chunk reported failed and the run is not clean; exe excluded; vectors signed under another machine key are re-embedded, never reused; rerun on this machine reused {} vectors; the dense arm ranks the right doc and search puts it first", second.embed_reused)))
+    Ok(check("ingest.dense+reuse+search", red, green, format!("poison chunk reported failed and the run is not clean; exe excluded; vectors signed under another machine key are re-embedded, never reused, and never searched; rerun on this machine reused {} vectors; the dense arm ranks the right doc and search puts it first", second.embed_reused)))
 }
 
 fn check_ingest_guards(tmp: &Path) -> Result<Check> {
@@ -243,7 +245,7 @@ fn check_ingest_guards(tmp: &Path) -> Result<Check> {
     let store = Store::at(&c.canonicalize()?);
     let chunks = store.load_chunks()?;
     let text: String = chunks.values().map(|c| c.text.clone()).collect::<Vec<_>>().join("\n");
-    let withheld = r.secret_lines_withheld == 3 + 66 + 3 && !text.contains("PRIVATE KEY") && !text.contains("AAAA") && !text.contains("BBBB") && !text.contains("  37,") && text.contains("Plain prose");
+    let withheld = r.secret_lines_withheld == 3 + 66 + 3 && !text.contains("PRIVATE KEY") && !text.contains("AAAA") && !text.contains("BBBB") && !text.contains("37,") && text.contains("Plain prose");
     let env_out = !chunks.values().any(|c| c.doc == "vendor/.env");
     let tmp_in = chunks.values().any(|c| c.doc == "vendor/keep.tmp");
     let report_file = fs::read_to_string(store.dir.join("ingest-report.json"))?;
@@ -313,7 +315,7 @@ fn check_mcp(tmp: &Path, fake: &FakeEmbed) -> Result<Check> {
         && unknown_tool["error"]["code"] == serde_json::json!(-32602)
         && no_method["error"]["code"] == serde_json::json!(-32600)
         && bogus["result"]["protocolVersion"] == serde_json::json!("2025-06-18")
-        && mcp::respond_line(&server, "[{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}]").map(|r| r["error"]["code"] == serde_json::json!(-32600)).unwrap_or(false)
+        && mcp::respond_line(&server, "[{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}]").map(|r| r["error"]["code"] == serde_json::json!(-32600) && r["error"]["message"].as_str().unwrap_or("").contains("batch")).unwrap_or(false)
         && mcp::respond_line(&server, "42").map(|r| r["error"]["code"] == serde_json::json!(-32600)).unwrap_or(false);
     let green = init["result"]["protocolVersion"] == serde_json::json!("2025-03-26")
         && notified.is_none()
@@ -642,6 +644,7 @@ fn check_rerank(tmp: &Path, fake: &FakeEmbed) -> Result<Check> {
 }
 
 fn run_in(tmp: &Path) -> Result<Vec<Check>> {
+    std::env::set_var("KB_MACHINE_KEY", tmp.join("machine.key"));
     let root = Root { dir: tmp.join("record") };
     let mut checks: Vec<Check> = Vec::new();
     init::write_record(&root, "selftest", "selftest", true)?;

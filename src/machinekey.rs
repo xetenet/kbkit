@@ -8,6 +8,9 @@ use crate::paths::{atomic_write_like, private_perms};
 pub const KEY_BYTES: usize = 32;
 
 pub fn default_path() -> Option<PathBuf> {
+    if let Some(p) = std::env::var_os("KB_MACHINE_KEY") {
+        return Some(PathBuf::from(p));
+    }
     if cfg!(windows) {
         std::env::var_os("APPDATA").map(|d| PathBuf::from(d).join("kbkit").join("machine.key"))
     } else {
@@ -30,6 +33,10 @@ fn from_hex(s: &str) -> Option<Vec<u8>> {
     (0..s.len()).step_by(2).map(|i| u8::from_str_radix(&s[i..i + 2], 16).ok()).collect()
 }
 
+pub fn load_existing(path: &Path) -> Option<Vec<u8>> {
+    std::fs::read_to_string(path).ok().and_then(|t| from_hex(&t))
+}
+
 pub fn load_or_create(path: &Path) -> Result<Vec<u8>> {
     if path.exists() {
         let text = std::fs::read_to_string(path).with_context(|| format!("read {}", path.display()))?;
@@ -37,6 +44,14 @@ pub fn load_or_create(path: &Path) -> Result<Vec<u8>> {
             Some(k) => Ok(k),
             None => bail!("{} is not a {KEY_BYTES}-byte hex key; delete it to have a new one made, which re-embeds every store on this machine once", path.display()),
         };
+    }
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
+        }
     }
     let mut key = vec![0u8; KEY_BYTES];
     getrandom::getrandom(&mut key).map_err(|e| anyhow::anyhow!("the operating system gave no random bytes: {e}"))?;

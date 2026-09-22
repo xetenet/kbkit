@@ -28,7 +28,7 @@ Design notes for later versions. Nothing in this file describes the shipped bina
 
 ### Marks are checked three ways (0.1.5)
 
-- The path mark in `.kbignore` stays the declaration. The ingest report names every file skipped for it.
+- The path mark in `.kbignore` stays the declaration. The ingest report counts every file skipped for it and names each only by a hash of its path.
 - Content as a second opinion: privilege-shaped headers and identifiers put an unmarked file on a review list; `--quarantine-suspects` holds those out of the index until a person decides.
 - A separate small classifier model, pinned by name and hash, asked one fixed question per document at temperature zero. It may only escalate a document to the review list; it can never clear a human mark, because the text it reads is the attacker's text. Agreements and escalations go in the Merkle log with the model id.
 - Sampled human verdicts over the index, reusing `migrate sample` and `verdict`, give a dated miss count per checker.

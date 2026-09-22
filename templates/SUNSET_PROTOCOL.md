@@ -42,7 +42,7 @@ Retract what turned out wrong. If something filed earlier this session proved fa
 
 ## 6. Leave the machine safe
 
-- Stop what should not outlive the session: local validators, emulators, one-off background jobs.
+- Stop what should not outlive the session: local test servers, emulators, one-off background jobs.
 - Leave running what {{OWNER}} depends on. Sunset is not shutdown.
 - Note anything deliberately left running, and why.
 

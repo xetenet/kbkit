@@ -26,7 +26,7 @@
 ## H. Keys, signing, and access
 - (none yet)
 
-## I. Sovereignty, privacy, data retention
+## I. Privacy and data retention
 - (none yet)
 
 ## J. Agent and session operations

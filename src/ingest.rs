@@ -99,7 +99,11 @@ pub fn run(root: &Path, opts: &Opts) -> Result<Report> {
                     let rel = to_slash(e.path().strip_prefix(&root).unwrap_or(e.path()));
                     candidates.push((rel, e.path().to_path_buf()));
                 }
-                Ok(e) if e.file_type().is_symlink() => report.symlinks_skipped.push(to_slash(e.path().strip_prefix(&root).unwrap_or(e.path()))),
+                Ok(e) if e.file_type().is_symlink() => {
+                    let rel = to_slash(e.path().strip_prefix(&root).unwrap_or(e.path()));
+                    let d = rules.decide_rel(&rel, false);
+                    report.symlinks_skipped.push(if d.excluded && d.kind.as_deref() == Some(PRIVILEGE) { format!("<privileged {}>", &digest_text(&rel)[..16]) } else { rel });
+                }
                 Ok(_) => {}
                 Err(e) => report.files_unreadable.push(format!("{}: {e}", e.path().map(display_path).unwrap_or_default())),
             }
@@ -198,7 +202,7 @@ pub fn run(root: &Path, opts: &Opts) -> Result<Report> {
                 Ok(dim) => {
                     report.embed_dim = Some(dim);
                     let cfg_hash = config.embed_config_hash();
-                    let key_path = opts.key_file.clone().or_else(crate::machinekey::default_path).context("no place for the machine key: set APPDATA, XDG_CONFIG_HOME, or HOME")?;
+                    let key_path = opts.key_file.clone().or_else(crate::machinekey::default_path).context("no place for the machine key: set KB_MACHINE_KEY to a file path, or APPDATA on Windows, or HOME elsewhere")?;
                     let key = crate::machinekey::load_or_create(&key_path)?;
                     let mut vi = if store.vindex_exists() {
                         match VectorIndex::load(&store.vindex_dir()) {
@@ -226,6 +230,7 @@ pub fn run(root: &Path, opts: &Opts) -> Result<Report> {
                         if vi.signature(cid) == Some(sig.as_str()) {
                             report.embed_reused += 1;
                         } else {
+                            vi.remove(cid);
                             todo.push((cid.clone(), c.text.clone(), sig));
                         }
                     }
@@ -323,14 +328,14 @@ pub fn print(r: &Report) {
         println!("  symlink    {} (not followed, not read)", crate::paths::printable_line(l));
     }
     if let Some(f) = &r.fatal {
-        println!("  FATAL      {f}");
+        println!("  FATAL      {}", crate::paths::printable_line(f));
     }
     println!("NOT done this run:");
     if r.not_done.is_empty() && r.fatal.is_none() {
         println!("  none");
     }
     for n in &r.not_done {
-        println!("  {n}");
+        println!("  {}", crate::paths::printable_line(n));
     }
     println!("report: .kb/ingest-report.json; exclusions with rules: .kb/ignore-manifest.json");
 }

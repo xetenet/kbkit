@@ -130,6 +130,9 @@ impl VectorIndex {
     }
 
     pub fn save(&self, dir: &Path) -> Result<()> {
+        if std::fs::symlink_metadata(dir).map(|m| m.file_type().is_symlink()).unwrap_or(false) {
+            bail!("{} is a symbolic link; the vector index must be a real directory", dir.display());
+        }
         let mut bytes = Vec::with_capacity(self.mat.len() * 4);
         for v in &self.mat {
             bytes.extend_from_slice(&v.to_le_bytes());
@@ -148,6 +151,9 @@ impl VectorIndex {
     }
 
     pub fn load(dir: &Path) -> Result<Self> {
+        if std::fs::symlink_metadata(dir).map(|m| m.file_type().is_symlink()).unwrap_or(false) {
+            bail!("{} is a symbolic link; refusing to load it", dir.display());
+        }
         let hp = dir.join(VINDEX_HEADER);
         let header: Header = serde_json::from_slice(&std::fs::read(&hp).with_context(|| format!("read {}", hp.display()))?)?;
         if header.format != "kbkit-vindex" || header.version != 1 {

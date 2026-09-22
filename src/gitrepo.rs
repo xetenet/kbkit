@@ -103,9 +103,11 @@ pub fn rewind(dir: &Path, tag: &str, files: &[String], discard_uncommitted: bool
     if !out.status.success() {
         let mut back = vec!["checkout", "HEAD", "--"];
         back.extend(&refs);
-        let _ = git_ok(dir, &back);
         let why = format!("{} {}", String::from_utf8_lossy(&out.stdout).trim(), String::from_utf8_lossy(&out.stderr).trim());
-        bail!("the rewind commit was refused ({}); the files were put back to HEAD", why.trim());
+        match git_ok(dir, &back) {
+            Ok(_) => bail!("the rewind commit was refused ({}); the files were put back to HEAD", why.trim()),
+            Err(e) => bail!("the rewind commit was refused ({}), and putting the files back to HEAD also failed ({e}); they hold the tagged content, staged", why.trim()),
+        }
     }
     Ok(true)
 }

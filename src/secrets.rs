@@ -36,8 +36,6 @@ fn looks_like_seed_phrase(line: &str) -> bool {
     (words.len() == 12 || words.len() == 24) && words.iter().all(|w| (3..=8).contains(&w.len()) && w.chars().all(|c| c.is_ascii_lowercase()))
 }
 
-pub const MAX_PEM_LINES: usize = 100;
-
 pub fn withheld_lines(text: &str) -> std::collections::BTreeSet<usize> {
     let mut out = std::collections::BTreeSet::new();
     for h in scan(text) {
@@ -47,7 +45,7 @@ pub fn withheld_lines(text: &str) -> std::collections::BTreeSet<usize> {
     let starts: Vec<usize> = out.iter().copied().filter(|n| lines.get(n - 1).map(|l| l.contains("-----BEGIN ")).unwrap_or(false)).collect();
     for s in starts {
         let mut n = s + 1;
-        while n <= lines.len() && n <= s + MAX_PEM_LINES {
+        while n <= lines.len() {
             out.insert(n);
             if lines[n - 1].contains("-----END ") {
                 break;

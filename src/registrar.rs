@@ -229,6 +229,9 @@ pub fn apply(root: &Root, proposals: &Path) -> Result<ApplyOutcome> {
     if canon.starts_with(&rejected_dir) {
         bail!("refusing to read {}: files under registrar/rejected are never applied", proposals.display());
     }
+    if fs::metadata(&canon)?.len() > MAX_PROPOSALS_BYTES as u64 {
+        bail!("{} is larger than {MAX_PROPOSALS_BYTES} bytes; a proposals file is never that large", proposals.display());
+    }
     let doc: Value = serde_json::from_slice(&fs::read(&canon)?)?;
     let list = doc["proposals"].as_array().cloned().or_else(|| doc.as_array().cloned()).context("proposals file has no array")?;
     let mut applied = Vec::new();
@@ -242,6 +245,9 @@ pub fn apply(root: &Root, proposals: &Path) -> Result<ApplyOutcome> {
         let reason = (|| -> Result<()> {
             if !STATE_FILES.contains(&file) {
                 bail!("file must be one of the four state files");
+            }
+            if bullet.chars().any(|c| c.is_control()) || file.chars().any(|c| c.is_control()) {
+                bail!("the proposal carries control characters; it is never filed");
             }
             if !bullet_re().is_match(&bullet) || bullet.contains('\n') {
                 bail!("bullet must be one line beginning with '- YYYY-MM-DD: '");
@@ -258,7 +264,17 @@ pub fn apply(root: &Root, proposals: &Path) -> Result<ApplyOutcome> {
             if file == FILE_PROJECT && inside_section_zero(&all, hits[0]) {
                 bail!("anchor is inside §0, which the session-start hook injects verbatim; proposals never land there");
             }
-            let before: std::collections::BTreeSet<String> = lint::run(root, false)?.errors.iter().map(|f| format!("{}|{}", f.file, f.msg)).collect();
+            if !secrets::scan(&bullet).is_empty() {
+                bail!("the bullet carries a key-shaped string; it is never filed");
+            }
+            let tally = |errs: &[lint::Finding]| {
+                let mut m: std::collections::BTreeMap<String, usize> = std::collections::BTreeMap::new();
+                for f in errs {
+                    *m.entry(format!("{}|{}", f.file, f.msg)).or_insert(0) += 1;
+                }
+                m
+            };
+            let before = tally(&lint::run(root, false)?.errors);
             let mut out: Vec<&str> = all.clone();
             out.insert(hits[0] + 1, &bullet);
             let nl = if crlf { "\r\n" } else { "\n" };
@@ -270,7 +286,8 @@ pub fn apply(root: &Root, proposals: &Path) -> Result<ApplyOutcome> {
                     bail!("lint could not run after insert: {e}");
                 }
             };
-            let new: Vec<String> = l.errors.iter().filter(|f| !before.contains(&format!("{}|{}", f.file, f.msg))).map(|f| format!("{}:{} {}", f.file, f.line, f.msg)).collect();
+            let after = tally(&l.errors);
+            let new: Vec<String> = after.iter().filter(|(k, n)| **n > before.get(*k).copied().unwrap_or(0)).map(|(k, n)| format!("{} (now {n})", k.replace('|', ": "))).collect();
             if !new.is_empty() {
                 atomic_write(&path, &original)?;
                 bail!("lint after insert: {}", new.join("; "));

@@ -13,7 +13,7 @@ fn handle(server: &KnowledgeServer, bound: &SocketAddr, remote: bool, stream: &m
         Ok(r) => r,
         Err(e) => return respond_read_error(stream, &e),
     };
-    if !remote && !host_is_local(req.host.as_deref(), bound) {
+    if !(remote && !bound.ip().is_loopback()) && !host_is_local(req.host.as_deref(), bound) {
         return respond_json(stream, "421 Misdirected Request", &json!({ "error": "Host must be localhost or the bound address" }));
     }
     if req.origin {

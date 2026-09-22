@@ -80,6 +80,12 @@ fn record_manifest_hash(root: &Root, hash: &str) -> Result<()> {
 }
 
 fn refuse_foreign(root: &Root, force: bool) -> Result<()> {
+    if gitrepo::is_repo(&root.dir) {
+        let remotes = gitrepo::remotes(&root.dir)?;
+        if !remotes.is_empty() {
+            bail!("{} is a git repository with remote(s) {}; a record never has a remote. Initialise the record in its own directory", display_path(&root.dir), remotes.join(", "));
+        }
+    }
     let gi = root.path(".gitignore");
     if gi.exists() {
         let ours = fs::read_to_string(&gi).map(|s| s.starts_with("# Allowlist-only")).unwrap_or(false);
@@ -99,11 +105,8 @@ fn refuse_foreign(root: &Root, force: bool) -> Result<()> {
         if !hp.is_empty() && hp != ".githooks" && !force {
             bail!("{} is already a git repository with core.hooksPath = {hp}; kb init would rewire its hooks. Pass --force to accept that", display_path(&root.dir));
         }
-        let remotes = gitrepo::remotes(&root.dir).unwrap_or_default();
-        if !remotes.is_empty() {
-            bail!("{} is a git repository with remote(s) {}; a record never has a remote. Initialise the record in its own directory", display_path(&root.dir), remotes.join(", "));
-        }
-        let live_hooks: Vec<String> = fs::read_dir(root.path(".git/hooks")).map(|rd| rd.flatten().map(|e| e.file_name().to_string_lossy().to_string()).filter(|n| !n.ends_with(".sample")).collect()).unwrap_or_default();
+        let hooks_dir = gitrepo::git_ok(&root.dir, &["rev-parse", "--git-path", "hooks"]).map(|s| root.dir.join(s.trim())).unwrap_or_else(|_| root.path(".git/hooks"));
+        let live_hooks: Vec<String> = fs::read_dir(&hooks_dir).map(|rd| rd.flatten().map(|e| e.file_name().to_string_lossy().to_string()).filter(|n| !n.ends_with(".sample")).collect()).unwrap_or_default();
         if !live_hooks.is_empty() && hp != ".githooks" && !force {
             bail!("{} has active hooks in .git/hooks ({}); kb init points git at .githooks and they would stop running. Pass --force to accept that", display_path(&root.dir), live_hooks.join(", "));
         }
