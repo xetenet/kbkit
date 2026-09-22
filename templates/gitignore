@@ -1,0 +1,24 @@
+# Allowlist-only. This repository exists to archive the canonical record with day-level rewind.
+# Everything else in this directory (boards, logs, caches, indexes, registrar output) is
+# deliberately not version-controlled here. Do NOT `git add -A`. To track a new file, add an
+# explicit `!name` line below with a dated comment saying why.
+*
+
+!.gitignore
+!.githooks/
+!.githooks/pre-commit
+!.githooks/pre-push
+!MANIFEST.json
+!ARCHIVAL_PROTOCOL.md
+!VERIFIER_PROTOCOL.md
+!SUNSET_PROTOCOL.md
+!WORKING_AGREEMENT.md
+!roles/
+!roles/registrar.md
+!STATE_BY_PROJECT.md
+!STATE_BY_TOPIC.md
+!STATE_INDEX.md
+!STATE_LINEAGE.md
+!OTHER_PROJECTS.md
+!archive/
+!archive/*

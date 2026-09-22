@@ -1,0 +1,3 @@
+#!/bin/sh
+KB="{{KB_EXE}}"
+exec "$KB" --root "$(git rev-parse --show-toplevel)" lint --staged
