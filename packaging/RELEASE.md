@@ -17,7 +17,9 @@ Builds the Windows binary with the pinned toolchain, builds the Linux binary ins
 
 ## macOS, on an Apple silicon Mac with the Xcode command-line tools
 
-One-time: store the notary credential, `xcrun notarytool store-credentials <profile> --apple-id <id> --team-id <team> --password <app-specific-password>`, and confirm the Developer ID Application certificate is in the login keychain with `security find-identity -v -p codesigning`. An Apple Development certificate is not enough; notarization requires Developer ID. Run the release in a Terminal at the Mac, not over ssh: the login keychain is locked in an ssh session and both codesign and notarytool need it open.
+One-time: a Developer ID Application certificate (an Apple Development certificate signs nothing that leaves the machine) and a notary credential, either a notarytool keychain profile from `xcrun notarytool store-credentials <profile> --apple-id <id> --team-id <team> --password <app-specific-password>`, or an App Store Connect API key, which the script takes as `NOTARY_KEY` (the `.p8` path), `NOTARY_KEY_ID`, and `NOTARY_ISSUER`.
+
+Over ssh the login keychain is locked and `security find-identity` shows only what needs no window server, so the Developer ID certificate is invisible there even when it is installed. Either run in a Terminal at the Mac, or keep the certificate in a dedicated build keychain and pass it as `SIGN_KEYCHAIN`, with its password in a file named by `SIGN_KEYCHAIN_PASSWORD_FILE`; the script unlocks it, puts it on the search list for the run, and restores the list on exit. The script refuses to start unless the identity is visible.
 
 Then:
 
@@ -28,6 +30,14 @@ Then:
 ```
 SIGN_IDENTITY="Developer ID Application: <name> (<TEAMID>)" NOTARY_PROFILE=<profile> sh packaging/release-macos.sh
 ```
+
+or, with a build keychain and an API key:
+
+```
+SIGN_IDENTITY="Developer ID Application: <name> (<TEAMID>)" SIGN_KEYCHAIN=~/signing/build.keychain-db SIGN_KEYCHAIN_PASSWORD_FILE=~/signing/.keychain-pw NOTARY_KEY=~/.appstoreconnect/private_keys/AuthKey_<KEYID>.p8 NOTARY_KEY_ID=<KEYID> NOTARY_ISSUER=<issuer-uuid> sh packaging/release-macos.sh
+```
+
+Notarization uploads the dmg to Apple and leaves a submission against the account; everything before it is local.
 
 The script builds with the pinned toolchain, signs the binary with the hardened runtime and a timestamp, verifies the signature, builds the dmg with an `install.sh` that refuses an unwritable destination instead of failing on a permission error, signs the dmg, submits it for notarization and waits, staples the ticket, validates the staple, runs Gatekeeper's assessment, replaces the dmg's line in `SHA256SUMS`, and regenerates the downloads page with all three artifacts. Nothing else is done by hand.
 

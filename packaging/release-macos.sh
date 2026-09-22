@@ -1,8 +1,26 @@
 #!/bin/sh
 set -eu
 cd "$(dirname "$0")/.."
-: "${SIGN_IDENTITY:?set SIGN_IDENTITY to the Developer ID Application identity, e.g. 'Developer ID Application: XETENET LLC (TEAMID)'}"
-: "${NOTARY_PROFILE:?set NOTARY_PROFILE to the notarytool keychain profile created with: xcrun notarytool store-credentials}"
+: "${SIGN_IDENTITY:?set SIGN_IDENTITY to the Developer ID Application identity, e.g. 'Developer ID Application: <org> (<TEAMID>)'}"
+if [ -z "${NOTARY_PROFILE:-}" ] && { [ -z "${NOTARY_KEY:-}" ] || [ -z "${NOTARY_KEY_ID:-}" ] || [ -z "${NOTARY_ISSUER:-}" ]; }; then
+  echo "set NOTARY_PROFILE (a notarytool keychain profile) or all of NOTARY_KEY (App Store Connect API .p8 path), NOTARY_KEY_ID, NOTARY_ISSUER" >&2
+  exit 1
+fi
+KEYCHAIN_ARG=""
+RESTORE_KEYCHAINS=""
+if [ -n "${SIGN_KEYCHAIN:-}" ]; then
+  [ -f "$SIGN_KEYCHAIN" ] || { echo "SIGN_KEYCHAIN $SIGN_KEYCHAIN does not exist" >&2; exit 1; }
+  if [ -n "${SIGN_KEYCHAIN_PASSWORD_FILE:-}" ]; then
+    security unlock-keychain -p "$(cat "$SIGN_KEYCHAIN_PASSWORD_FILE")" "$SIGN_KEYCHAIN"
+  else
+    security unlock-keychain "$SIGN_KEYCHAIN"
+  fi
+  RESTORE_KEYCHAINS=$(security list-keychains -d user | sed -e 's/^[[:space:]]*//' -e 's/"//g' | tr '
+' ' ')
+  security list-keychains -d user -s "$SIGN_KEYCHAIN" $RESTORE_KEYCHAINS
+  KEYCHAIN_ARG="--keychain $SIGN_KEYCHAIN"
+fi
+security find-identity -v -p codesigning $KEYCHAIN_ARG 2>/dev/null | grep -Fq "$SIGN_IDENTITY" || { echo "identity '$SIGN_IDENTITY' is not visible; over ssh the login keychain is locked, so point SIGN_KEYCHAIN at a dedicated build keychain that holds it" >&2; exit 1; }
 git rev-parse --git-dir >/dev/null 2>&1 || { echo "not a git checkout; release from a clone that carries the tag" >&2; exit 1; }
 if [ -n "$(git status --porcelain)" ]; then
   echo "working tree is dirty; check out the release commit cleanly first" >&2
@@ -25,6 +43,13 @@ RECORDED_TAG=$(python3 -c "import json;print(json.load(open('$OUT/RELEASE-MANIFE
 (cd "$OUT" && grep -E "kbkit-$VERSION-(windows|linux)-" SHA256SUMS | shasum -a 256 -c -) || { echo "the copied Windows or Linux artifact does not match SHA256SUMS; copy packaging/dist/$VERSION/ again" >&2; exit 1; }
 STAGE="$OUT/macos-stage"
 DMG="$OUT/kbkit-$VERSION-macos-arm64.dmg"
+cleanup() {
+  rm -rf "$STAGE"
+  if [ -n "$RESTORE_KEYCHAINS" ]; then
+    security list-keychains -d user -s $RESTORE_KEYCHAINS 2>/dev/null || true
+  fi
+}
+trap cleanup EXIT
 PIN=$(grep -m1 'channel' rust-toolchain.toml | sed -E 's/.*"([^"]+)".*/\1/')
 ACTUAL=$(rustc --version | awk '{print $2}')
 [ "$ACTUAL" = "$PIN" ] || { echo "rustc $ACTUAL is not the pinned $PIN" >&2; exit 1; }
@@ -38,16 +63,19 @@ cp target/release/kb "$STAGE/kb"
 cp README.md LICENSE "$STAGE/"
 printf '%s\n' '#!/bin/sh' 'set -eu' 'DEST="${1:-/usr/local/bin}"' 'if [ ! -w "$DEST" ] && [ ! -w "$(dirname "$DEST")" ]; then echo "$DEST is not writable; run with sudo or pass a writable directory, e.g. ./install.sh ~/bin" >&2; exit 1; fi' 'mkdir -p "$DEST"' 'cp "$(dirname "$0")/kb" "$DEST/kb"' 'chmod 755 "$DEST/kb"' 'echo "installed $DEST/kb"' > "$STAGE/install.sh"
 chmod 755 "$STAGE/install.sh"
-codesign --force --options runtime --timestamp --sign "$SIGN_IDENTITY" "$STAGE/kb"
+codesign --force --options runtime --timestamp $KEYCHAIN_ARG --sign "$SIGN_IDENTITY" "$STAGE/kb"
 codesign --verify --strict --verbose=2 "$STAGE/kb"
 rm -f "$DMG"
 hdiutil create -volname "kbkit $VERSION" -srcfolder "$STAGE" -ov -format UDZO "$DMG"
-codesign --force --timestamp --sign "$SIGN_IDENTITY" "$DMG"
-xcrun notarytool submit "$DMG" --keychain-profile "$NOTARY_PROFILE" --wait
+codesign --force --timestamp $KEYCHAIN_ARG --sign "$SIGN_IDENTITY" "$DMG"
+if [ -n "${NOTARY_PROFILE:-}" ]; then
+  xcrun notarytool submit "$DMG" --keychain-profile "$NOTARY_PROFILE" --wait
+else
+  xcrun notarytool submit "$DMG" --key "$NOTARY_KEY" --key-id "$NOTARY_KEY_ID" --issuer "$NOTARY_ISSUER" --wait
+fi
 xcrun stapler staple "$DMG"
 xcrun stapler validate "$DMG"
 spctl --assess --type open --context context:primary-signature --verbose=2 "$DMG"
-rm -rf "$STAGE"
 cd "$OUT"
 NAME=$(basename "$DMG")
 grep -v " \*\{0,1\}$NAME\$" SHA256SUMS > SHA256SUMS.new || true
