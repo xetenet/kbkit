@@ -1,6 +1,7 @@
 #!/bin/sh
 set -eu
 cd "$(dirname "$0")/.."
+REPO=$(pwd)
 : "${SIGN_IDENTITY:?set SIGN_IDENTITY to the Developer ID Application identity, e.g. 'Developer ID Application: <org> (<TEAMID>)'}"
 if [ -z "${NOTARY_PROFILE:-}" ] && { [ -z "${NOTARY_KEY:-}" ] || [ -z "${NOTARY_KEY_ID:-}" ] || [ -z "${NOTARY_ISSUER:-}" ]; }; then
   echo "set NOTARY_PROFILE (a notarytool keychain profile) or all of NOTARY_KEY (App Store Connect API .p8 path), NOTARY_KEY_ID, NOTARY_ISSUER" >&2
@@ -10,6 +11,7 @@ KEYCHAIN_ARG=""
 RESTORE_KEYCHAINS=""
 STAGE=""
 cleanup() {
+  cd "$REPO"
   [ -n "$STAGE" ] && rm -rf "$STAGE"
   if [ -n "$RESTORE_KEYCHAINS" ]; then
     security list-keychains -d user -s $RESTORE_KEYCHAINS 2>/dev/null || true
