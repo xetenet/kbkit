@@ -1,17 +1,37 @@
-use anyhow::{bail, Context, Result};
 use serde_json::{json, Value};
+use std::fmt;
 use std::time::Duration;
 
 pub const BATCH: usize = 32;
-pub const MAX_ATTEMPTS: u32 = 6;
+pub const DEFAULT_MODEL: &str = "qwen3-embed";
+pub const INGEST_ATTEMPTS: u32 = 6;
+pub const QUERY_ATTEMPTS: u32 = 1;
 
-#[derive(Clone, Debug)]
+#[derive(Debug)]
+pub enum EmbedError {
+    Rejected(u16),
+    Endpoint(String),
+}
+
+impl fmt::Display for EmbedError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            EmbedError::Rejected(code) => write!(f, "embedding server rejected the input with HTTP {code}"),
+            EmbedError::Endpoint(msg) => write!(f, "embedding endpoint unavailable: {msg}"),
+        }
+    }
+}
+
+impl std::error::Error for EmbedError {}
+
+#[derive(Clone)]
 pub struct Embedder {
     pub url: String,
     pub model: String,
     pub query_instruct: String,
-    pub timeout: Duration,
+    pub attempts: u32,
     pub retry_base_secs: u64,
+    agent: ureq::Agent,
 }
 
 impl Embedder {
@@ -20,9 +40,16 @@ impl Embedder {
             url: url.trim_end_matches('/').to_string(),
             model: model.to_string(),
             query_instruct: query_instruct.to_string(),
-            timeout: Duration::from_secs(600),
+            attempts: INGEST_ATTEMPTS,
             retry_base_secs: 5,
+            agent: ureq::AgentBuilder::new().timeout(Duration::from_secs(600)).build(),
         }
+    }
+
+    pub fn for_queries(mut self) -> Self {
+        self.attempts = QUERY_ATTEMPTS;
+        self.agent = ureq::AgentBuilder::new().timeout(Duration::from_secs(60)).build();
+        self
     }
 
     fn query_prefix(&self) -> String {
@@ -33,47 +60,48 @@ impl Embedder {
         }
     }
 
-    fn post_window(&self, window: &[String]) -> Result<Vec<Vec<f32>>> {
-        let payload = json!({ "input": window, "model": self.model });
-        let mut last: Option<String> = None;
-        for attempt in 0..MAX_ATTEMPTS {
-            let agent = ureq::AgentBuilder::new().timeout(self.timeout).build();
-            let resp = agent.post(&format!("{}/v1/embeddings", self.url)).set("Content-Type", "application/json").send_json(payload.clone());
-            match resp {
-                Ok(r) => {
-                    let body: Value = r.into_json().context("embedding response is not JSON")?;
-                    let mut data: Vec<(usize, Vec<f32>)> = body["data"]
-                        .as_array()
-                        .context("embedding response has no data array")?
-                        .iter()
-                        .enumerate()
-                        .map(|(i, d)| {
-                            let idx = d["index"].as_u64().map(|v| v as usize).unwrap_or(i);
-                            let v: Vec<f32> = d["embedding"].as_array().map(|a| a.iter().filter_map(|x| x.as_f64()).map(|x| x as f32).collect()).unwrap_or_default();
-                            (idx, v)
-                        })
-                        .collect();
-                    data.sort_by_key(|(i, _)| *i);
-                    if data.len() != window.len() {
-                        bail!("embedding server returned {} vectors for {} inputs", data.len(), window.len());
-                    }
-                    return Ok(data.into_iter().map(|(_, v)| v).collect());
-                }
-                Err(ureq::Error::Status(code, _)) if code < 500 => {
-                    bail!("embedding server rejected the input with HTTP {code}");
-                }
-                Err(e) => {
-                    last = Some(e.to_string());
-                }
-            }
-            let wait = std::cmp::min(60, self.retry_base_secs * 2u64.pow(attempt));
-            eprintln!("kb: embed transient failure ({}), retry {} in {wait}s", last.as_deref().unwrap_or("?"), attempt + 1);
-            std::thread::sleep(Duration::from_secs(wait));
+    fn parse(body: Value, n: usize) -> Result<Vec<Vec<f32>>, EmbedError> {
+        let arr = body["data"].as_array().ok_or_else(|| EmbedError::Endpoint("response has no data array".into()))?;
+        let mut data: Vec<(usize, Vec<f32>)> = arr
+            .iter()
+            .enumerate()
+            .map(|(i, d)| {
+                let idx = d["index"].as_u64().map(|v| v as usize).unwrap_or(i);
+                let v: Vec<f32> = d["embedding"].as_array().map(|a| a.iter().filter_map(|x| x.as_f64()).map(|x| x as f32).collect()).unwrap_or_default();
+                (idx, v)
+            })
+            .collect();
+        data.sort_by_key(|(i, _)| *i);
+        if data.len() != n {
+            return Err(EmbedError::Endpoint(format!("returned {} vectors for {n} inputs", data.len())));
         }
-        bail!("embedding server unreachable after {MAX_ATTEMPTS} attempts: {}", last.unwrap_or_default())
+        Ok(data.into_iter().map(|(_, v)| v).collect())
     }
 
-    pub fn embed(&self, texts: &[String], is_query: bool) -> Result<Vec<Vec<f32>>> {
+    fn post_window(&self, window: &[String]) -> Result<Vec<Vec<f32>>, EmbedError> {
+        let payload = json!({ "input": window, "model": self.model });
+        let mut last = String::new();
+        for attempt in 0..self.attempts {
+            let resp = self.agent.post(&format!("{}/v1/embeddings", self.url)).set("Content-Type", "application/json").send_json(payload.clone());
+            match resp {
+                Ok(r) => {
+                    let body: Value = r.into_json().map_err(|e| EmbedError::Endpoint(format!("response is not JSON: {e}")))?;
+                    return Self::parse(body, window.len());
+                }
+                Err(ureq::Error::Status(code, _)) if matches!(code, 400 | 413 | 422) => return Err(EmbedError::Rejected(code)),
+                Err(ureq::Error::Status(code, _)) if code < 500 => return Err(EmbedError::Endpoint(format!("HTTP {code} from the endpoint; check the URL, model name, and credentials"))),
+                Err(e) => last = e.to_string().chars().take(200).collect(),
+            }
+            if attempt + 1 < self.attempts {
+                let wait = std::cmp::min(60, self.retry_base_secs * 2u64.pow(attempt));
+                eprintln!("kb: embed transient failure, retry {} of {} in {wait}s", attempt + 1, self.attempts - 1);
+                std::thread::sleep(Duration::from_secs(wait));
+            }
+        }
+        Err(EmbedError::Endpoint(format!("no response after {} attempt(s): {last}", self.attempts)))
+    }
+
+    pub fn embed(&self, texts: &[String], is_query: bool) -> Result<Vec<Vec<f32>>, EmbedError> {
         let prefix = self.query_prefix();
         let mut out = Vec::with_capacity(texts.len());
         for window in texts.chunks(BATCH) {
@@ -99,12 +127,8 @@ impl Embedder {
                         vectors[*i] = Some(v);
                     }
                 }
-                Err(e) => {
-                    let msg = e.to_string();
-                    if msg.contains("unreachable") {
-                        fatal = Some(msg);
-                        continue;
-                    }
+                Err(EmbedError::Endpoint(msg)) => fatal = Some(msg),
+                Err(EmbedError::Rejected(_)) => {
                     if idx.len() == 1 {
                         failed.push(idx[0]);
                     } else {
@@ -116,11 +140,18 @@ impl Embedder {
             }
         }
         failed.sort_unstable();
+        if fatal.is_none() && !texts.is_empty() && failed.len() == texts.len() {
+            fatal = Some("every chunk was rejected; the endpoint or model is misconfigured, not the data".into());
+        }
         (vectors, failed, fatal)
     }
 
-    pub fn probe(&self) -> Result<usize> {
+    pub fn probe(&self) -> Result<usize, EmbedError> {
         let v = self.embed(&["probe".to_string()], false)?;
-        Ok(v.first().map(|x| x.len()).unwrap_or(0))
+        let dim = v.first().map(|x| x.len()).unwrap_or(0);
+        if dim == 0 {
+            return Err(EmbedError::Endpoint("probe returned an empty vector".into()));
+        }
+        Ok(dim)
     }
 }

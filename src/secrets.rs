@@ -6,10 +6,9 @@ pub struct Hit {
     pub line: usize,
 }
 
-const PATTERNS: &[(&str, &str)] = &[
+const LINE_PATTERNS: &[(&str, &str)] = &[
     ("pem-private-key", r"-----BEGIN [A-Z ]*PRIVATE KEY-----"),
     ("base58-secret-key", r"\b[1-9A-HJ-NP-Za-km-z]{80,90}\b"),
-    ("byte-array-key", r"\[\s*(?:\d{1,3}\s*,\s*){63}\d{1,3}\s*\]"),
     ("hex-private-key", r"\b0x[0-9a-fA-F]{64}\b"),
     ("sk-token", r"\bsk-[A-Za-z0-9_\-]{20,}\b"),
     ("github-token", r"\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{36,}\b"),
@@ -19,30 +18,27 @@ const PATTERNS: &[(&str, &str)] = &[
     ("jwt", r"\beyJ[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}\b"),
 ];
 
-fn compiled() -> &'static Vec<(&'static str, Regex)> {
+const BYTE_ARRAY_KEY: &str = r"\[\s*(?:\d{1,3}\s*,\s*){63}\d{1,3}\s*\]";
+
+fn line_patterns() -> &'static Vec<(&'static str, Regex)> {
     static CELL: OnceLock<Vec<(&'static str, Regex)>> = OnceLock::new();
-    CELL.get_or_init(|| {
-        PATTERNS
-            .iter()
-            .map(|(name, re)| (*name, Regex::new(re).expect(name)))
-            .collect()
-    })
+    CELL.get_or_init(|| LINE_PATTERNS.iter().map(|(name, re)| (*name, Regex::new(re).expect(name))).collect())
+}
+
+fn byte_array() -> &'static Regex {
+    static CELL: OnceLock<Regex> = OnceLock::new();
+    CELL.get_or_init(|| Regex::new(BYTE_ARRAY_KEY).unwrap())
 }
 
 fn looks_like_seed_phrase(line: &str) -> bool {
     let words: Vec<&str> = line.split_whitespace().collect();
-    if words.len() != 12 && words.len() != 24 {
-        return false;
-    }
-    words.iter().all(|w| {
-        (3..=8).contains(&w.len()) && w.chars().all(|c| c.is_ascii_lowercase())
-    })
+    (words.len() == 12 || words.len() == 24) && words.iter().all(|w| (3..=8).contains(&w.len()) && w.chars().all(|c| c.is_ascii_lowercase()))
 }
 
 pub fn scan(text: &str) -> Vec<Hit> {
     let mut hits = Vec::new();
     for (i, line) in text.lines().enumerate() {
-        for (name, re) in compiled() {
+        for (name, re) in line_patterns() {
             if re.is_match(line) {
                 hits.push(Hit { pattern: name, line: i + 1 });
             }
@@ -51,5 +47,9 @@ pub fn scan(text: &str) -> Vec<Hit> {
             hits.push(Hit { pattern: "seed-phrase", line: i + 1 });
         }
     }
+    for m in byte_array().find_iter(text) {
+        hits.push(Hit { pattern: "byte-array-key", line: text[..m.start()].matches('\n').count() + 1 });
+    }
+    hits.sort_by_key(|h| h.line);
     hits
 }

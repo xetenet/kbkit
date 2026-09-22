@@ -6,13 +6,22 @@ use std::path::{Path, PathBuf};
 
 use crate::bm25::TOKENISER_VERSION;
 use crate::chunk::{CHUNK_MAX, CHUNK_MIN, CHUNK_TARGET};
+use crate::paths::atomic_write;
 use crate::vindex::config_hash;
 
 pub const STORE_DIR: &str = ".kb";
+pub const CHUNKS_FILE: &str = "chunks.json";
+pub const DOCS_FILE: &str = "docs.json";
+pub const CONFIG_FILE: &str = "config.json";
+pub const REPORT_FILE: &str = "ingest-report.json";
+pub const BM25_FILE: &str = "bm25.json";
+pub const VINDEX_DIR: &str = "vindex";
+pub const VINDEX_HEADER: &str = "vindex.json";
+pub const FLOOR_FILE: &str = "floor.json";
+pub const IGNORE_MANIFEST_FILE: &str = "ignore-manifest.json";
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ChunkRec {
-    pub id: String,
     pub doc: String,
     pub text: String,
     pub block: usize,
@@ -25,12 +34,9 @@ pub struct ChunkRec {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct DocRec {
     pub id: String,
-    pub path: String,
     pub hash: String,
     pub display_name: String,
     pub chunk_ids: Vec<String>,
-    pub blocks: usize,
-    pub chars: usize,
     pub warnings: Vec<String>,
     pub ingested: String,
 }
@@ -46,8 +52,6 @@ pub struct Config {
     pub embed_model: Option<String>,
     #[serde(default)]
     pub query_instruct: String,
-    #[serde(default)]
-    pub embed_dim: Option<usize>,
 }
 
 impl Config {
@@ -61,7 +65,6 @@ impl Config {
             embed_url: embed_url.map(|s| s.to_string()),
             embed_model: embed_model.map(|s| s.to_string()),
             query_instruct: query_instruct.to_string(),
-            embed_dim: None,
         }
     }
 
@@ -85,7 +88,7 @@ impl Store {
     }
 
     pub fn exists(&self) -> bool {
-        self.dir.join("chunks.json").exists()
+        self.dir.join(CHUNKS_FILE).exists()
     }
 
     pub fn ensure(&self) -> Result<()> {
@@ -101,51 +104,59 @@ impl Store {
         serde_json::from_slice(&fs::read(&p).with_context(|| format!("read {}", p.display()))?).with_context(|| format!("parse {}", p.display()))
     }
 
-    fn write_json<T: Serialize>(&self, name: &str, value: &T) -> Result<()> {
-        let p = self.dir.join(name);
-        let tmp = self.dir.join(format!("{name}.tmp"));
-        fs::write(&tmp, serde_json::to_vec(value)?)?;
-        fs::rename(&tmp, &p).with_context(|| format!("replace {}", p.display()))?;
-        Ok(())
+    pub fn write_json<T: Serialize>(&self, name: &str, value: &T) -> Result<()> {
+        atomic_write(&self.dir.join(name), &serde_json::to_vec(value)?)
     }
 
     pub fn load_chunks(&self) -> Result<BTreeMap<String, ChunkRec>> {
-        self.read_json("chunks.json")
+        self.read_json(CHUNKS_FILE)
     }
 
     pub fn save_chunks(&self, chunks: &BTreeMap<String, ChunkRec>) -> Result<()> {
-        self.write_json("chunks.json", chunks)
+        self.write_json(CHUNKS_FILE, chunks)
     }
 
     pub fn load_docs(&self) -> Result<BTreeMap<String, DocRec>> {
-        self.read_json("docs.json")
+        self.read_json(DOCS_FILE)
+    }
+
+    pub fn docs_bytes(&self) -> Vec<u8> {
+        fs::read(self.dir.join(DOCS_FILE)).unwrap_or_default()
     }
 
     pub fn save_docs(&self, docs: &BTreeMap<String, DocRec>) -> Result<()> {
-        self.write_json("docs.json", docs)
+        self.write_json(DOCS_FILE, docs)
     }
 
     pub fn load_config(&self) -> Result<Config> {
-        self.read_json("config.json")
+        self.read_json(CONFIG_FILE)
     }
 
     pub fn save_config(&self, c: &Config) -> Result<()> {
-        self.write_json("config.json", c)
+        self.write_json(CONFIG_FILE, c)
+    }
+
+    pub fn load_report(&self) -> Option<serde_json::Value> {
+        fs::read(self.dir.join(REPORT_FILE)).ok().and_then(|b| serde_json::from_slice(&b).ok())
     }
 
     pub fn save_report<T: Serialize>(&self, report: &T) -> Result<()> {
-        self.write_json("ingest-report.json", report)
+        self.write_json(REPORT_FILE, report)
     }
 
     pub fn bm25_path(&self) -> PathBuf {
-        self.dir.join("bm25.json")
+        self.dir.join(BM25_FILE)
     }
 
     pub fn vindex_dir(&self) -> PathBuf {
-        self.dir.join("vindex")
+        self.dir.join(VINDEX_DIR)
+    }
+
+    pub fn vindex_exists(&self) -> bool {
+        self.vindex_dir().join(VINDEX_HEADER).exists()
     }
 
     pub fn floor_path(&self) -> PathBuf {
-        self.dir.join("floor.json")
+        self.dir.join(FLOOR_FILE)
     }
 }

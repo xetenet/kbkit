@@ -20,7 +20,7 @@ const CP1252_HIGH: [char; 32] = [
     '\u{02DC}', '\u{2122}', '\u{0161}', '\u{203A}', '\u{0153}', '\u{FFFD}', '\u{017E}', '\u{0178}',
 ];
 
-#[derive(Clone, Debug, serde::Serialize)]
+#[derive(Clone, Debug)]
 pub struct Block {
     pub i: usize,
     pub text: String,
@@ -29,16 +29,15 @@ pub struct Block {
     pub kind: String,
 }
 
-#[derive(Clone, Debug, Default, serde::Serialize)]
+#[derive(Clone, Debug, Default)]
 pub struct ProseMetrics {
     pub words: usize,
     pub sentences: usize,
     pub density: f64,
     pub words_per_sentence: f64,
-    pub chars: usize,
 }
 
-#[derive(Clone, Debug, Default, serde::Serialize)]
+#[derive(Clone, Debug, Default)]
 pub struct ParseStats {
     pub kind: String,
     pub pages: usize,
@@ -54,19 +53,27 @@ pub struct ParseStats {
     pub prose_metrics: ProseMetrics,
 }
 
-fn re(cell: &'static OnceLock<Regex>, pat: &str) -> &'static Regex {
-    cell.get_or_init(|| Regex::new(pat).unwrap())
+macro_rules! static_re {
+    ($name:ident, $pat:expr) => {
+        fn $name() -> &'static Regex {
+            static CELL: OnceLock<Regex> = OnceLock::new();
+            CELL.get_or_init(|| Regex::new($pat).unwrap())
+        }
+    };
 }
 
-static SPACES: OnceLock<Regex> = OnceLock::new();
-static HYPHEN_BREAK: OnceLock<Regex> = OnceLock::new();
-static PAGE_NUM: OnceLock<Regex> = OnceLock::new();
-static INDEX_LINE: OnceLock<Regex> = OnceLock::new();
-static HEADING: OnceLock<Regex> = OnceLock::new();
-static SENT_END: OnceLock<Regex> = OnceLock::new();
-static PARA_SPLIT: OnceLock<Regex> = OnceLock::new();
-static HTMLISH: OnceLock<Regex> = OnceLock::new();
-static TAG: OnceLock<Regex> = OnceLock::new();
+static_re!(re_spaces, r"[ \t]+");
+static_re!(re_hyphen_break, r"(\w)-\n(\w)");
+static_re!(re_page_num, r"(?i)^\s*(?:page\s+)?[ivxlcdm\d]{1,6}\s*$");
+static_re!(re_index_line, r"^.{3,60}?[.,]?\s+\d+(?:\s*[,\x{2013}-]\s*\d+)*\s*$");
+static_re!(re_heading, r"^(#{1,3}) +(.+)$");
+static_re!(re_sent_end, "[.!?][\"'\u{2019}\u{201D})\\]]?(?:\\s|$)");
+static_re!(re_para_split, r"\n\s*\n");
+static_re!(re_htmlish, r"(?i)<(?:!doctype\s+html|html|head|body|meta|title|div|p|span|a|script|link)\b");
+static_re!(re_tag, r"(?s)<[^>]+>");
+static_re!(re_script, r"(?is)<(?:script|style)\b.*?</(?:script|style)\s*>");
+static_re!(re_html_heading, r"(?is)<h([1-6])\b[^>]*>(.*?)</h[1-6]\s*>");
+static_re!(re_html_break, r"(?i)</(?:p|div|li|tr|blockquote|pre|section|article)\s*>|<br\s*/?>");
 
 pub fn decode(raw: &[u8]) -> String {
     match std::str::from_utf8(raw) {
@@ -85,56 +92,37 @@ pub fn can_handle_text(sample: &[u8]) -> bool {
     if sample.is_empty() {
         return true;
     }
-    if BINARY_MAGIC.iter().any(|m| sample.starts_with(m)) {
-        return false;
-    }
-    if sample.contains(&0u8) {
+    if BINARY_MAGIC.iter().any(|m| sample.starts_with(m)) || sample.contains(&0u8) {
         return false;
     }
     let s = decode(sample);
-    let bad = s
-        .chars()
-        .filter(|&c| c == '\u{FFFD}' || ((c as u32) < 32 && !"\t\n\r\x0c".contains(c)))
-        .count();
-    let tolerance = std::cmp::max(4, (s.chars().count() as f64 * 0.05) as usize);
-    bad <= tolerance
+    let bad = s.chars().filter(|&c| c == '\u{FFFD}' || ((c as u32) < 32 && !"\t\n\r\x0c".contains(c))).count();
+    bad <= std::cmp::max(4, (s.chars().count() as f64 * 0.05) as usize)
 }
 
 pub fn looks_like_html(sample: &str) -> bool {
     let head: String = sample.chars().take(4000).collect();
-    let r = re(&HTMLISH, r"(?i)<(?:!doctype\s+html|html|head|body|meta|title|div|p|span|a|script|link)\b");
-    r.is_match(&head) && head.matches('<').count() > 8
+    re_htmlish().is_match(&head) && head.matches('<').count() > 8
 }
 
 pub fn strip_html(h: &str) -> String {
-    let mut s = h.to_string();
-    let scripts = Regex::new(r"(?is)<(script|style)\b.*?</\1\s*>").unwrap();
-    s = scripts.replace_all(&s, "").into_owned();
-    let headings = Regex::new(r"(?is)<h([1-6])\b[^>]*>(.*?)</h[1-6]\s*>").unwrap();
-    s = headings
-        .replace_all(&s, |c: &regex::Captures| {
-            let level: usize = c[1].parse().unwrap_or(1);
-            format!("\n\n{} {}\n\n", "#".repeat(level), &c[2])
-        })
-        .into_owned();
-    let breaks = Regex::new(r"(?i)</(?:p|div|li|tr|br|blockquote|pre|section|article)\s*>|<br\s*/?>").unwrap();
-    s = breaks.replace_all(&s, "\n\n").into_owned();
-    s = re(&TAG, r"(?s)<[^>]+>").replace_all(&s, "").into_owned();
-    s.replace("&nbsp;", " ")
-        .replace("&amp;", "&")
-        .replace("&lt;", "<")
-        .replace("&gt;", ">")
-        .replace("&quot;", "\"")
-        .replace("&#39;", "'")
+    let s = re_script().replace_all(h, "");
+    let s = re_html_heading().replace_all(&s, |c: &regex::Captures| {
+        let level: usize = c[1].parse().unwrap_or(1);
+        format!("\n\n{} {}\n\n", "#".repeat(level), &c[2])
+    });
+    let s = re_html_break().replace_all(&s, "\n\n");
+    let s = re_tag().replace_all(&s, "");
+    s.replace("&nbsp;", " ").replace("&amp;", "&").replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&#39;", "'")
 }
 
 fn clean(text: &str) -> String {
     let t = text.replace("\r\n", "\n").replace('\r', "\n").replace('\u{00AD}', "");
-    re(&SPACES, r"[ \t]+").replace_all(&t, " ").into_owned()
+    re_spaces().replace_all(&t, " ").into_owned()
 }
 
 fn dehyphenate(text: &str) -> String {
-    re(&HYPHEN_BREAK, r"(\w)-\n(\w)").replace_all(text, "$1$2").into_owned()
+    re_hyphen_break().replace_all(text, "$1$2").into_owned()
 }
 
 fn looks_like_index(block: &str) -> bool {
@@ -142,29 +130,24 @@ fn looks_like_index(block: &str) -> bool {
     if lines.len() < 3 {
         return false;
     }
-    let r = re(&INDEX_LINE, r"^.{3,60}?[.,]?\s+\d+(?:\s*[,\x{2013}-]\s*\d+)*\s*$");
-    let hits = lines.iter().filter(|l| r.is_match(l)).count();
+    let hits = lines.iter().filter(|l| re_index_line().is_match(l)).count();
     hits >= std::cmp::max(3, (lines.len() as f64 * 0.6) as usize)
 }
 
 pub fn prose_metrics(text: &str) -> ProseMetrics {
     let words = text.split_whitespace().count();
-    let sentences = re(&SENT_END, "[.!?][\"'\u{2019}\u{201D})\\]]?(?:\\s|$)").find_iter(text).count();
+    let sentences = re_sent_end().find_iter(text).count();
     ProseMetrics {
         words,
         sentences,
         density: if words > 0 { sentences as f64 / words as f64 } else { 0.0 },
         words_per_sentence: if sentences > 0 { words as f64 / sentences as f64 } else { f64::INFINITY },
-        chars: text.chars().count(),
     }
 }
 
 pub fn looks_like_prose(text: &str, min_words: usize) -> bool {
     let m = prose_metrics(text);
-    m.words >= min_words
-        && m.sentences >= 1
-        && m.density >= MIN_SENTENCE_DENSITY
-        && m.words_per_sentence <= MAX_WORDS_PER_SENTENCE
+    m.words >= min_words && m.sentences >= 1 && m.density >= MIN_SENTENCE_DENSITY && m.words_per_sentence <= MAX_WORDS_PER_SENTENCE
 }
 
 pub fn blocks_from_pages(pages: &[String], kind: &str) -> (Vec<Block>, ParseStats) {
@@ -173,18 +156,15 @@ pub fn blocks_from_pages(pages: &[String], kind: &str) -> (Vec<Block>, ParseStat
     let mut stats = ParseStats { kind: kind.to_string(), pages: pages.len(), ..Default::default() };
     let mut section: Option<String> = None;
     let mut short_kept: Vec<(String, usize)> = Vec::new();
-    let heading = re(&HEADING, r"^(#{1,3}) +(.+)$");
-    let page_num = re(&PAGE_NUM, r"(?i)^\s*(?:page\s+)?[ivxlcdm\d]{1,6}\s*$");
-    let split = re(&PARA_SPLIT, r"\n\s*\n");
     for (idx, page) in pages.iter().enumerate() {
         let pno = idx + 1;
         let page = dehyphenate(page);
-        for para in split.split(&page) {
+        for para in re_para_split().split(&page) {
             let t = para.trim();
             if t.is_empty() {
                 continue;
             }
-            if page_num.is_match(t) {
+            if re_page_num().is_match(t) {
                 stats.short_blocks_dropped += 1;
                 continue;
             }
@@ -192,8 +172,8 @@ pub fn blocks_from_pages(pages: &[String], kind: &str) -> (Vec<Block>, ParseStat
                 stats.index_blocks_dropped += 1;
                 continue;
             }
-            if let Some(c) = heading.captures(t.lines().next().unwrap_or("")) {
-                if !t.contains('\n') {
+            if !t.contains('\n') {
+                if let Some(c) = re_heading().captures(t) {
                     section = Some(c[2].trim().chars().take(90).collect());
                 }
             }
@@ -214,7 +194,7 @@ pub fn blocks_from_pages(pages: &[String], kind: &str) -> (Vec<Block>, ParseStat
         if !joined.is_empty() {
             out.push(Block { i: 0, text: joined, page: short_kept[0].1, section: None, kind: kind.to_string() });
             stats.short_blocks_dropped = 0;
-            stats.warnings.push("whole_document_below_min_block: every block was shorter than MIN_BLOCK; kept the full text as one block rather than erasing the document".into());
+            stats.warnings.push("whole_document_below_min_block".into());
         }
     }
     stats.dropped_fragments = short_kept.iter().map(|(t, _)| t.clone()).collect();
@@ -224,15 +204,9 @@ pub fn blocks_from_pages(pages: &[String], kind: &str) -> (Vec<Block>, ParseStat
     stats.looks_like_prose = looks_like_prose(&joined, MIN_PROSE_WORDS);
     stats.prose_metrics = prose_metrics(&joined);
     if out.is_empty() {
-        stats.warnings.push("no_text_extracted: 0 blocks after filtering".into());
+        stats.warnings.push("no_text_extracted".into());
     } else if !stats.looks_like_prose {
-        stats.warnings.push(format!(
-            "not_prose: {} blocks, {:.0}% prose, {} sentence endings in {} words; no sentence-ending punctuation at this density",
-            out.len(),
-            100.0 * stats.prose_ratio,
-            stats.prose_metrics.sentences,
-            stats.prose_metrics.words
-        ));
+        stats.warnings.push(format!("not_prose: {} blocks, {:.0}% prose, {} sentence endings in {} words", out.len(), 100.0 * stats.prose_ratio, stats.prose_metrics.sentences, stats.prose_metrics.words));
     }
     (out, stats)
 }
@@ -240,7 +214,7 @@ pub fn blocks_from_pages(pages: &[String], kind: &str) -> (Vec<Block>, ParseStat
 pub fn parse_text_bytes(raw: &[u8]) -> Result<(Vec<Block>, ParseStats), String> {
     let sample = &raw[..raw.len().min(SNIFF_BYTES)];
     if !can_handle_text(sample) {
-        return Err("does not look like text (binary magic, NUL bytes, or undecodable)".into());
+        return Err("not text: binary magic, NUL bytes, or undecodable".into());
     }
     let text = decode(raw);
     if looks_like_html(&text) {

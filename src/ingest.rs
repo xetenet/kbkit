@@ -10,9 +10,9 @@ use crate::chunk::chunk_blocks;
 use crate::embed::Embedder;
 use crate::ignore::IgnoreRules;
 use crate::kbtypes::{chunk_id, digest_bytes, digest_text, doc_id};
-use crate::paths::to_slash;
+use crate::paths::{display_path, now_utc, to_slash};
 use crate::reader::parse_text_bytes;
-use crate::store::{ChunkRec, Config, DocRec, Store};
+use crate::store::{ChunkRec, Config, DocRec, Store, IGNORE_MANIFEST_FILE};
 use crate::vindex::{embed_signature, VectorIndex};
 
 pub const MAX_FILE_BYTES: u64 = 50 * 1024 * 1024;
@@ -21,6 +21,7 @@ pub struct Opts {
     pub embed_url: Option<String>,
     pub embed_model: String,
     pub query_instruct: String,
+    pub retry_base_secs: u64,
 }
 
 #[derive(Default, Serialize)]
@@ -39,46 +40,47 @@ pub struct Report {
     pub chunks_by_tier: BTreeMap<String, usize>,
     pub doc_warnings: BTreeMap<String, Vec<String>>,
     pub excluded: Vec<(String, String)>,
-    pub scope_rule_problems: usize,
+    pub scope_rule_problems: Vec<String>,
     pub embedded: usize,
     pub embed_reused: usize,
     pub embed_failed: Vec<String>,
     pub embed_dim: Option<usize>,
+    pub fatal: Option<String>,
     pub not_done: Vec<String>,
 }
 
-fn now() -> String {
-    chrono::Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string()
+impl Report {
+    pub fn clean(&self) -> bool {
+        self.files_unreadable.is_empty() && self.files_too_large.is_empty() && self.embed_failed.is_empty() && self.fatal.is_none()
+    }
 }
 
 pub fn run(root: &Path, opts: &Opts) -> Result<Report> {
     let root = root.canonicalize().with_context(|| format!("root {}", root.display()))?;
     let store = Store::at(&root);
     store.ensure()?;
-    let mut report = Report { root: to_slash(&root), started: now(), ..Default::default() };
+    let mut report = Report { root: display_path(&root), started: now_utc(), ..Default::default() };
 
     let mut rules = IgnoreRules::load(&root, true)?;
-    report.scope_rule_problems = rules.scope_problems.len();
+    report.scope_rule_problems = rules.scope_problems.clone();
     let mut candidates: Vec<(String, std::path::PathBuf)> = Vec::new();
     {
-        let filter_rules = IgnoreRules::load(&root, true)?;
         let walker = WalkDir::new(&root).follow_links(false).sort_by_file_name().into_iter().filter_entry(|e| {
-            if e.depth() == 0 {
+            if e.depth() == 0 || !e.file_type().is_dir() {
                 return true;
             }
             let rel = to_slash(e.path().strip_prefix(&root).unwrap_or(e.path()));
-            if e.file_type().is_dir() {
-                return !filter_rules.decide_rel(&rel, true).excluded;
-            }
-            true
+            !rules.decide_rel(&rel, true).excluded
         });
         for entry in walker {
-            let entry = entry?;
-            if !entry.file_type().is_file() {
-                continue;
+            match entry {
+                Ok(e) if e.file_type().is_file() => {
+                    let rel = to_slash(e.path().strip_prefix(&root).unwrap_or(e.path()));
+                    candidates.push((rel, e.path().to_path_buf()));
+                }
+                Ok(_) => {}
+                Err(e) => report.files_unreadable.push(format!("{}: {e}", e.path().map(display_path).unwrap_or_default())),
             }
-            let rel = to_slash(entry.path().strip_prefix(&root).unwrap_or(entry.path()));
-            candidates.push((rel, entry.path().to_path_buf()));
         }
     }
 
@@ -95,8 +97,7 @@ pub fn run(root: &Path, opts: &Opts) -> Result<Report> {
             report.excluded.push((rel.clone(), d.rule.unwrap_or_default()));
             continue;
         }
-        let size = fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
-        if size > MAX_FILE_BYTES {
+        if fs::metadata(&path).map(|m| m.len()).unwrap_or(0) > MAX_FILE_BYTES {
             report.files_too_large.push(rel.clone());
             continue;
         }
@@ -108,7 +109,6 @@ pub fn run(root: &Path, opts: &Opts) -> Result<Report> {
             }
         };
         let hash = digest_bytes(&raw);
-        let did = doc_id(&raw);
         let (blocks, stats) = match parse_text_bytes(&raw) {
             Ok(x) => x,
             Err(why) => {
@@ -120,14 +120,11 @@ pub fn run(root: &Path, opts: &Opts) -> Result<Report> {
             report.files_empty.push(rel.clone());
             continue;
         }
-        if let Some(prev) = prior_docs.get(&rel) {
-            if prev.hash == hash {
-                report.docs_unchanged += 1;
-            }
+        if prior_docs.get(&rel).map(|p| p.hash == hash).unwrap_or(false) {
+            report.docs_unchanged += 1;
         }
-        let outs = chunk_blocks(&blocks);
         let mut ids = Vec::new();
-        for c in outs {
+        for c in chunk_blocks(&blocks) {
             let cid = chunk_id(&c.text);
             if !seen_cids.insert(cid.clone()) {
                 report.chunks_duplicate += 1;
@@ -135,38 +132,13 @@ pub fn run(root: &Path, opts: &Opts) -> Result<Report> {
                 continue;
             }
             *report.chunks_by_tier.entry(c.tier.name().to_string()).or_insert(0) += 1;
-            chunks.insert(
-                cid.clone(),
-                ChunkRec {
-                    id: cid.clone(),
-                    doc: rel.clone(),
-                    text: c.text,
-                    block: c.meta.block,
-                    page: c.meta.page,
-                    section: c.meta.section,
-                    kind: c.meta.block_kind,
-                    tier: c.tier.name().to_string(),
-                },
-            );
+            chunks.insert(cid.clone(), ChunkRec { doc: rel.clone(), text: c.text, block: c.meta.block, page: c.meta.page, section: c.meta.section, kind: c.meta.block_kind, tier: c.tier.name().to_string() });
             ids.push(cid);
         }
         if !stats.warnings.is_empty() {
             report.doc_warnings.insert(rel.clone(), stats.warnings.clone());
         }
-        docs.insert(
-            rel.clone(),
-            DocRec {
-                id: did,
-                path: rel.clone(),
-                hash,
-                display_name: path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default(),
-                chunk_ids: ids,
-                blocks: stats.blocks,
-                chars: stats.chars,
-                warnings: stats.warnings,
-                ingested: now(),
-            },
-        );
+        docs.insert(rel.clone(), DocRec { id: doc_id(&raw), hash, display_name: path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default(), chunk_ids: ids, warnings: stats.warnings, ingested: now_utc() });
     }
     report.docs = docs.len();
     report.chunks = chunks.len();
@@ -175,65 +147,85 @@ pub fn run(root: &Path, opts: &Opts) -> Result<Report> {
     for (cid, c) in &chunks {
         bm.add(cid, &c.text);
     }
-    bm.save(&store.bm25_path())?;
 
-    let mut config = Config::new(opts.embed_url.as_deref(), opts.embed_url.as_ref().map(|_| opts.embed_model.as_str()), &opts.query_instruct);
+    let config = Config::new(opts.embed_url.as_deref(), opts.embed_url.as_ref().map(|_| opts.embed_model.as_str()), &opts.query_instruct);
+    let mut vindex: Option<VectorIndex> = None;
     match &opts.embed_url {
         None => {
             report.not_done.push("dense arm: no embedding endpoint given (--embed-url or KB_EMBED_URL); the index is lexical and literal only".into());
-            let vdir = store.vindex_dir();
-            if vdir.exists() {
+            if store.vindex_exists() {
                 report.not_done.push("an earlier dense index exists and was left untouched; searches will not use it until an endpoint is configured".into());
             }
         }
         Some(url) => {
-            let embedder = Embedder::new(url, &opts.embed_model, &opts.query_instruct);
-            let dim = embedder.probe().context("embedding endpoint probe")?;
-            config.embed_dim = Some(dim);
-            report.embed_dim = Some(dim);
-            let cfg_hash = config.embed_config_hash();
-            let mut vindex = match VectorIndex::load(&store.vindex_dir()) {
-                Ok(v) if v.dim == dim => v,
-                _ => VectorIndex::new(dim),
-            };
-            for stale in vindex.ids().to_vec() {
-                if !chunks.contains_key(&stale) {
-                    vindex.remove(&stale);
+            let mut embedder = Embedder::new(url, &opts.embed_model, &opts.query_instruct);
+            embedder.retry_base_secs = opts.retry_base_secs;
+            match embedder.probe() {
+                Err(e) => report.fatal = Some(format!("dense arm: {e}; nothing was embedded and no index file was touched")),
+                Ok(dim) => {
+                    report.embed_dim = Some(dim);
+                    let cfg_hash = config.embed_config_hash();
+                    let mut vi = if store.vindex_exists() {
+                        match VectorIndex::load(&store.vindex_dir()) {
+                            Ok(v) if v.dim == dim => v,
+                            Ok(v) => {
+                                report.not_done.push(format!("dense arm: the existing index has dim {} and the endpoint now returns {dim}; every chunk is re-embedded", v.dim));
+                                VectorIndex::new(dim)
+                            }
+                            Err(e) => {
+                                report.not_done.push(format!("dense arm: the existing index was refused ({e}); every chunk is re-embedded"));
+                                VectorIndex::new(dim)
+                            }
+                        }
+                    } else {
+                        VectorIndex::new(dim)
+                    };
+                    for stale in vi.ids().to_vec() {
+                        if !chunks.contains_key(&stale) {
+                            vi.remove(&stale);
+                        }
+                    }
+                    let mut todo: Vec<(String, String, String)> = Vec::new();
+                    for (cid, c) in &chunks {
+                        let sig = embed_signature(&cfg_hash, &digest_text(&c.text));
+                        if vi.signature(cid) == Some(sig.as_str()) {
+                            report.embed_reused += 1;
+                        } else {
+                            todo.push((cid.clone(), c.text.clone(), sig));
+                        }
+                    }
+                    let texts: Vec<String> = todo.iter().map(|t| t.1.clone()).collect();
+                    let (vectors, failed, fatal) = embedder.embed_bisect(&texts);
+                    for (i, (cid, _, sig)) in todo.iter().enumerate() {
+                        if let Some(v) = &vectors[i] {
+                            match vi.add(cid, v, sig) {
+                                Ok(()) => report.embedded += 1,
+                                Err(e) => report.embed_failed.push(format!("{cid}: {e}")),
+                            }
+                        }
+                    }
+                    for i in failed {
+                        report.embed_failed.push(format!("{}: rejected by the endpoint", todo[i].0));
+                    }
+                    if let Some(f) = fatal {
+                        let left = texts.len() - vectors.iter().filter(|v| v.is_some()).count();
+                        report.fatal = Some(format!("dense arm: {f}; {left} chunk(s) not embedded this run"));
+                    }
+                    vindex = Some(vi);
                 }
             }
-            let mut todo: Vec<(String, String, String)> = Vec::new();
-            for (cid, c) in &chunks {
-                let sig = embed_signature(&cfg_hash, &digest_text(&c.text));
-                if vindex.signature(cid) == Some(sig.as_str()) {
-                    report.embed_reused += 1;
-                } else {
-                    todo.push((cid.clone(), c.text.clone(), sig));
-                }
-            }
-            let texts: Vec<String> = todo.iter().map(|t| t.1.clone()).collect();
-            let (vectors, failed, fatal) = embedder.embed_bisect(&texts);
-            if let Some(f) = fatal {
-                report.not_done.push(format!("dense arm: embedding stopped ({f}); {} chunk(s) not embedded this run", texts.len() - vectors.iter().filter(|v| v.is_some()).count()));
-            }
-            for (i, (cid, _, sig)) in todo.iter().enumerate() {
-                if let Some(v) = &vectors[i] {
-                    let meta = serde_json::json!({ "doc": chunks[cid].doc, "section": chunks[cid].section, "tier": chunks[cid].tier });
-                    vindex.add(cid, v, sig, meta)?;
-                    report.embedded += 1;
-                }
-            }
-            for i in failed {
-                report.embed_failed.push(todo[i].0.clone());
-            }
-            vindex.save(&store.vindex_dir())?;
         }
     }
 
+    bm.save(&store.bm25_path())?;
+    if let Some(vi) = &vindex {
+        vi.save(&store.vindex_dir())?;
+    }
     store.save_chunks(&chunks)?;
     store.save_docs(&docs)?;
     store.save_config(&config)?;
     let manifest: Vec<serde_json::Value> = rules.manifest().into_iter().map(|(p, d)| serde_json::json!({ "path": p, "rule": d.rule, "file": d.file, "line": d.line, "kind": d.kind })).collect();
-    fs::write(store.dir.join("ignore-manifest.json"), serde_json::to_vec_pretty(&manifest)?)?;
+    store.write_json(IGNORE_MANIFEST_FILE, &manifest)?;
     store.save_report(&report)?;
     Ok(report)
 }
@@ -248,26 +240,29 @@ pub fn print(r: &Report) {
         Some(d) => println!("  dense      dim {d}  embedded {}  reused {}  failed {}", r.embedded, r.embed_reused, r.embed_failed.len()),
         None => println!("  dense      not built"),
     }
-    if !r.doc_warnings.is_empty() {
-        println!("  warnings   {} document(s):", r.doc_warnings.len());
-        for (doc, ws) in r.doc_warnings.iter().take(20) {
-            for w in ws {
-                println!("    {doc}: {}", w.split(':').next().unwrap_or(w));
-            }
+    for (doc, ws) in r.doc_warnings.iter().take(20) {
+        for w in ws {
+            println!("  warning    {doc}: {}", w.split(':').next().unwrap_or(w));
         }
     }
     for u in r.files_unreadable.iter().take(20) {
         println!("  unreadable {u}");
     }
-    if r.scope_rule_problems > 0 {
-        println!("  {} malformed scope rule(s) ignored; see stderr", r.scope_rule_problems);
+    for p in &r.scope_rule_problems {
+        println!("  rule       {p}");
+    }
+    for f in r.embed_failed.iter().take(20) {
+        println!("  embed-fail {f}");
+    }
+    if let Some(f) = &r.fatal {
+        println!("  FATAL      {f}");
     }
     println!("NOT done this run:");
-    if r.not_done.is_empty() {
+    if r.not_done.is_empty() && r.fatal.is_none() {
         println!("  none");
     }
     for n in &r.not_done {
         println!("  {n}");
     }
-    println!("report written to .kb/ingest-report.json; exclusions with their rules in .kb/ignore-manifest.json");
+    println!("report: .kb/ingest-report.json; exclusions with rules: .kb/ignore-manifest.json");
 }

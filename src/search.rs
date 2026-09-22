@@ -1,18 +1,15 @@
 use anyhow::{bail, Result};
 use serde::Serialize;
-use std::collections::HashMap;
+use serde_json::Value;
+use std::collections::BTreeMap;
 use std::path::Path;
 
-use crate::bm25::Bm25;
-use crate::embed::Embedder;
-use crate::floor::{Floor, Verdict};
-use crate::fusion::{fuse, literal_ids, Hit};
+use crate::embed::{Embedder, DEFAULT_MODEL};
+use crate::service::KnowledgeServer;
 use crate::store::Store;
-use crate::vindex::VectorIndex;
 
 pub struct Opts {
     pub k: usize,
-    pub json: bool,
     pub full: bool,
 }
 
@@ -22,9 +19,8 @@ pub struct Passage {
     pub doc: String,
     pub section: Option<String>,
     pub tier: String,
-    pub literal: bool,
-    pub arm_ranks: HashMap<String, usize>,
-    pub arm_scores: HashMap<String, f64>,
+    pub relevance: String,
+    pub ranks: BTreeMap<String, usize>,
     pub text: String,
 }
 
@@ -32,92 +28,53 @@ pub struct Passage {
 pub struct Answer {
     pub query: String,
     pub relevance: String,
-    pub calibration: Option<String>,
-    pub arms: Vec<String>,
-    pub corpus_chunks: usize,
-    pub corpus_docs: usize,
+    pub retrieval: String,
+    pub corpus_chunks: u64,
+    pub eligible_chunks: u64,
     pub passages: Vec<Passage>,
     pub notes: Vec<String>,
 }
 
+pub fn open(root: &Path, embed_url: Option<String>, no_embed: bool) -> Result<KnowledgeServer> {
+    let config = Store::at(root).load_config()?;
+    let url = if no_embed { None } else { embed_url.or(config.embed_url.clone()) };
+    let embedder = url.map(|u| Embedder::new(&u, config.embed_model.as_deref().unwrap_or(DEFAULT_MODEL), &config.query_instruct).for_queries());
+    KnowledgeServer::open(root, embedder)
+}
+
 pub fn run(root: &Path, query: &str, opts: &Opts) -> Result<Answer> {
-    let store = Store::at(root);
-    if !store.exists() {
-        bail!("no index under {}; run `kb ingest` first", store.dir.display());
+    if opts.k == 0 {
+        bail!("k must be positive");
     }
-    let chunks = store.load_chunks()?;
-    let docs = store.load_docs()?;
-    let config = store.load_config()?;
-    let mut notes: Vec<String> = Vec::new();
-    let mut arms: Vec<String> = Vec::new();
-    let over = opts.k.max(1) * 3;
-
-    let lexical: Option<Vec<(String, f64)>> = if store.bm25_path().exists() {
-        let mut bm = Bm25::load(&store.bm25_path())?;
-        arms.push("lexical".into());
-        Some(bm.search(query, over))
-    } else {
-        notes.push("lexical arm absent: no bm25.json".into());
-        None
-    };
-
-    let dense: Option<Vec<(String, f64)>> = match (&config.embed_url, store.vindex_dir().join("vindex.json").exists()) {
-        (Some(url), true) => {
-            let embedder = Embedder::new(url, config.embed_model.as_deref().unwrap_or("qwen3-embed"), &config.query_instruct);
-            match embedder.embed(&[query.to_string()], true) {
-                Ok(v) => {
-                    let mut vi = VectorIndex::load(&store.vindex_dir())?;
-                    arms.push("dense".into());
-                    Some(vi.search(&v[0], over)?)
-                }
-                Err(e) => {
-                    notes.push(format!("dense arm skipped: embedding endpoint failed ({e}); results are lexical and literal only"));
-                    None
-                }
-            }
-        }
-        (None, true) => {
-            notes.push("dense arm skipped: an index exists but no embedding endpoint is configured".into());
-            None
-        }
-        _ => {
-            notes.push("dense arm absent: the index was built lexical-only".into());
-            None
-        }
-    };
-
-    let texts: Vec<(&String, &String)> = chunks.iter().map(|(id, c)| (id, &c.text)).collect();
-    let literal = literal_ids(query, texts.into_iter(), opts.k);
-    if !literal.is_empty() {
-        arms.push("literal".into());
-    }
-
-    let hits: Vec<Hit> = fuse(dense.as_deref(), lexical.as_deref(), &literal, opts.k);
-    let floor = Floor::load(&store.floor_path())?;
-    let (verdict, cal) = floor.judge_results(hits.iter().map(|h| &h.arm_scores));
-    let relevance = if !literal.is_empty() { "literal".to_string() } else { verdict.name().to_string() };
-    if verdict == Verdict::Uncalibrated && literal.is_empty() {
-        notes.push("relevance is uncalibrated: no floor.json in the store, so weak and strong cannot be told apart; results are shown unlabelled".into());
-    }
-
-    let passages = hits
-        .into_iter()
-        .filter_map(|h| {
-            let c = chunks.get(&h.id)?;
-            let text = if opts.full { c.text.clone() } else { c.text.chars().take(400).collect::<String>() };
-            Some(Passage { id: h.id, doc: c.doc.clone(), section: c.section.clone(), tier: c.tier.clone(), literal: h.literal, arm_ranks: h.arm_ranks, arm_scores: h.arm_scores, text })
+    let server = open(root, None, false)?;
+    let out = server.kb_search(query, opts.k as i64)?;
+    let passages = out["results"]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .map(|r| Passage {
+                    id: r["chunk_id"].as_str().unwrap_or("").to_string(),
+                    doc: r["source_path"].as_str().unwrap_or("").to_string(),
+                    section: r["section"].as_str().map(|s| s.to_string()),
+                    tier: r["tier"].as_str().unwrap_or("").to_string(),
+                    relevance: r["relevance"].as_str().unwrap_or("").to_string(),
+                    ranks: serde_json::from_value(r["ranks"].clone()).unwrap_or_default(),
+                    text: {
+                        let t = r["text"].as_str().unwrap_or("");
+                        if opts.full { t.to_string() } else { t.chars().take(400).collect() }
+                    },
+                })
+                .collect()
         })
-        .collect();
-
+        .unwrap_or_default();
     Ok(Answer {
         query: query.to_string(),
-        relevance,
-        calibration: cal.map(|c| c.describe()),
-        arms,
-        corpus_chunks: chunks.len(),
-        corpus_docs: docs.len(),
+        relevance: out["relevance"].as_str().unwrap_or("none").to_string(),
+        retrieval: out["retrieval"]["mode"].as_str().unwrap_or("").to_string(),
+        corpus_chunks: out["searched_chunks"].as_u64().unwrap_or(0),
+        eligible_chunks: out["eligible_chunks"].as_u64().unwrap_or(0),
         passages,
-        notes,
+        notes: out["notes"].as_array().map(|a| a.iter().filter_map(Value::as_str).map(|s| s.to_string()).collect()).unwrap_or_default(),
     })
 }
 
@@ -127,19 +84,18 @@ pub fn print(a: &Answer, json: bool) -> Result<()> {
         return Ok(());
     }
     println!("query      {}", a.query);
-    println!("relevance  {}{}", a.relevance, a.calibration.as_ref().map(|c| format!("  ({c})")).unwrap_or_default());
-    println!("arms       {}   corpus {} chunks / {} docs", if a.arms.is_empty() { "none".into() } else { a.arms.join(", ") }, a.corpus_chunks, a.corpus_docs);
+    println!("relevance  {}   retrieval {}   eligible {} of {} chunks", a.relevance, a.retrieval, a.eligible_chunks, a.corpus_chunks);
     for n in &a.notes {
-        println!("note       {n}");
+        println!("note       {}", n.split(']').next().unwrap_or(n).trim_start_matches('['));
     }
     if a.passages.is_empty() {
         println!("no chunk matched");
         return Ok(());
     }
     for (i, p) in a.passages.iter().enumerate() {
-        let ranks: Vec<String> = p.arm_ranks.iter().map(|(k, v)| format!("{k}#{v}")).collect();
+        let ranks: Vec<String> = p.ranks.iter().map(|(k, v)| format!("{k}#{v}")).collect();
         println!();
-        println!("[{}] {}{}  {}  {}{}", i + 1, p.doc, p.section.as_ref().map(|s| format!(" › {s}")).unwrap_or_default(), p.id, if p.literal { "LITERAL " } else { "" }, ranks.join(" "));
+        println!("[{}] {}{}  {}  {}  {}", i + 1, p.doc, p.section.as_ref().map(|s| format!(" › {s}")).unwrap_or_default(), p.id, p.relevance, ranks.join(" "));
         println!("{}", p.text.trim());
     }
     Ok(())

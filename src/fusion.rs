@@ -1,18 +1,20 @@
-use std::collections::HashMap;
+use std::cmp::Ordering;
+use std::collections::{BTreeMap, HashMap};
 
 pub const DEFAULT_RRF_K: usize = 60;
+pub const MIN_LITERAL_WORDS: usize = 6;
 
-fn ordered(ranking: &[(String, f64)]) -> Vec<(String, f64)> {
-    let mut v = ranking.to_vec();
-    v.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal).then_with(|| a.0.cmp(&b.0)));
-    v
+pub fn by_score_then_id(a: &(String, f64), b: &(String, f64)) -> Ordering {
+    b.1.partial_cmp(&a.1).unwrap_or(Ordering::Equal).then_with(|| a.0.cmp(&b.0))
 }
 
 pub fn competition_ranks(ranking: &[(String, f64)]) -> HashMap<String, usize> {
+    let mut v = ranking.to_vec();
+    v.sort_by(by_score_then_id);
     let mut out = HashMap::new();
     let mut rank = 0;
     let mut prev: Option<f64> = None;
-    for (i, (id, score)) in ordered(ranking).into_iter().enumerate() {
+    for (i, (id, score)) in v.into_iter().enumerate() {
         if prev.map(|p| p != score).unwrap_or(true) {
             rank = i + 1;
             prev = Some(score);
@@ -34,13 +36,11 @@ pub fn rrf(rankings: &[Vec<(String, f64)>], k: usize, weights: Option<&[f64]>) -
         }
     }
     let mut out: Vec<(String, f64)> = fused.into_iter().collect();
-    out.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal).then_with(|| a.0.cmp(&b.0)));
+    out.sort_by(by_score_then_id);
     out
 }
 
-pub const MIN_LITERAL_WORDS: usize = 6;
-
-pub fn literal_ids<'a, I>(query: &str, texts: I, k: usize) -> Vec<String>
+pub fn literal_ids<'a, I>(query: &str, candidates: I, k: usize) -> Vec<String>
 where
     I: IntoIterator<Item = (&'a String, &'a String)>,
 {
@@ -51,7 +51,7 @@ where
     if terms.is_empty() {
         return vec![];
     }
-    let mut out: Vec<String> = texts
+    let mut out: Vec<String> = candidates
         .into_iter()
         .filter(|(_, t)| {
             let hay = crate::bm25::tokenise(t);
@@ -66,13 +66,13 @@ where
     out
 }
 
-#[derive(Clone, Debug, serde::Serialize)]
+#[derive(Clone, Debug)]
 pub struct Hit {
     pub id: String,
     pub fused: f64,
     pub literal: bool,
-    pub arm_scores: HashMap<String, f64>,
-    pub arm_ranks: HashMap<String, usize>,
+    pub arm_scores: BTreeMap<String, f64>,
+    pub arm_ranks: BTreeMap<String, usize>,
 }
 
 pub fn fuse(dense: Option<&[(String, f64)]>, lexical: Option<&[(String, f64)]>, literal: &[String], k: usize) -> Vec<Hit> {
@@ -86,20 +86,21 @@ pub fn fuse(dense: Option<&[(String, f64)]>, lexical: Option<&[(String, f64)]>, 
     let rankings: Vec<Vec<(String, f64)>> = arms.iter().map(|(_, r)| r.to_vec()).collect();
     let fused = rrf(&rankings, DEFAULT_RRF_K, None);
     let ranks: Vec<HashMap<String, usize>> = rankings.iter().map(|r| competition_ranks(r)).collect();
+    let blank = |id: &str, score: f64, literal: bool| Hit { id: id.to_string(), fused: score, literal, arm_scores: BTreeMap::new(), arm_ranks: BTreeMap::new() };
     let mut hits: Vec<Hit> = Vec::new();
     for (id, score) in &fused {
         if literal.contains(id) {
-            hits.push(Hit { id: id.clone(), fused: *score, literal: true, arm_scores: HashMap::new(), arm_ranks: HashMap::new() });
+            hits.push(blank(id, *score, true));
         }
     }
     for id in literal {
         if !fused.iter().any(|(f, _)| f == id) {
-            hits.push(Hit { id: id.clone(), fused: 0.0, literal: true, arm_scores: HashMap::new(), arm_ranks: HashMap::new() });
+            hits.push(blank(id, 0.0, true));
         }
     }
-    for (id, score) in fused {
-        if !literal.contains(&id) {
-            hits.push(Hit { id, fused: score, literal: false, arm_scores: HashMap::new(), arm_ranks: HashMap::new() });
+    for (id, score) in &fused {
+        if !literal.contains(id) {
+            hits.push(blank(id, *score, false));
         }
     }
     let n_literal = hits.iter().filter(|h| h.literal).count();

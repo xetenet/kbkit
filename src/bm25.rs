@@ -6,9 +6,14 @@ use std::path::Path;
 use std::sync::OnceLock;
 use unicode_normalization::UnicodeNormalization;
 
+use crate::fusion::by_score_then_id;
+use crate::paths::atomic_write;
+
 pub const FORMAT_KIND: &str = "kbkit-bm25";
 pub const FORMAT_VERSION: u32 = 1;
 pub const TOKENISER_VERSION: &str = "kbforge-bm25-tok/1";
+pub const DEFAULT_K1: f64 = 1.5;
+pub const DEFAULT_B: f64 = 0.75;
 
 fn token_re() -> &'static Regex {
     static CELL: OnceLock<Regex> = OnceLock::new();
@@ -45,9 +50,7 @@ struct SavedDoc {
     terms: BTreeMap<String, u32>,
 }
 
-#[derive(Serialize)]
 pub struct Stats {
-    #[serde(rename = "N")]
     pub n: usize,
     pub avgdl: f64,
     pub vocab: usize,
@@ -62,18 +65,23 @@ pub struct Bm25 {
     lens: BTreeMap<String, usize>,
     doc_terms: HashMap<String, Vec<String>>,
     total_len: usize,
-    pub last_scored: usize,
 }
 
 impl Default for Bm25 {
     fn default() -> Self {
-        Self::new(1.5, 0.75)
+        Self::new(DEFAULT_K1, DEFAULT_B).unwrap()
     }
 }
 
 impl Bm25 {
-    pub fn new(k1: f64, b: f64) -> Self {
-        Bm25 { k1, b, postings: HashMap::new(), lens: BTreeMap::new(), doc_terms: HashMap::new(), total_len: 0, last_scored: 0 }
+    pub fn new(k1: f64, b: f64) -> Result<Self> {
+        if !k1.is_finite() || k1 < 0.0 {
+            bail!("k1 must be >= 0, got {k1}");
+        }
+        if !b.is_finite() || !(0.0..=1.0).contains(&b) {
+            bail!("b must be in [0, 1], got {b}");
+        }
+        Ok(Bm25 { k1, b, postings: HashMap::new(), lens: BTreeMap::new(), doc_terms: HashMap::new(), total_len: 0 })
     }
 
     pub fn add(&mut self, cid: &str, text: &str) {
@@ -115,18 +123,6 @@ impl Bm25 {
         true
     }
 
-    pub fn has(&self, cid: &str) -> bool {
-        self.lens.contains_key(cid)
-    }
-
-    pub fn ids(&self) -> impl Iterator<Item = &String> {
-        self.lens.keys()
-    }
-
-    pub fn len(&self) -> usize {
-        self.lens.len()
-    }
-
     pub fn df(&self, term: &str) -> usize {
         self.postings.get(term).map(|p| p.len()).unwrap_or(0)
     }
@@ -150,8 +146,24 @@ impl Bm25 {
         }
     }
 
-    pub fn search(&mut self, query: &str, k: usize) -> Vec<(String, f64)> {
-        self.last_scored = 0;
+    pub fn containing(&self, terms: &[String]) -> Vec<String> {
+        if terms.is_empty() {
+            return vec![];
+        }
+        let mut lists: Vec<&BTreeMap<String, u32>> = Vec::with_capacity(terms.len());
+        for t in terms {
+            match self.postings.get(t) {
+                Some(p) => lists.push(p),
+                None => return vec![],
+            }
+        }
+        lists.sort_by_key(|p| p.len());
+        let mut out: Vec<String> = lists[0].keys().filter(|cid| lists[1..].iter().all(|p| p.contains_key(*cid))).cloned().collect();
+        out.sort();
+        out
+    }
+
+    pub fn search(&self, query: &str, k: usize) -> Vec<(String, f64)> {
         let terms = tokenise(query);
         let n = self.lens.len();
         if terms.is_empty() || n == 0 || k == 0 {
@@ -171,14 +183,13 @@ impl Bm25 {
             };
             let idf = Self::idf_of(postings.len(), n);
             for (cid, tf) in postings {
-                self.last_scored += 1;
                 let tf = *tf as f64;
                 let norm = 1.0 - self.b + self.b * (self.lens[cid] as f64 / avgdl);
                 *scores.entry(cid.as_str()).or_insert(0.0) += idf * (tf * (self.k1 + 1.0)) / (tf + self.k1 * norm);
             }
         }
         let mut ranked: Vec<(String, f64)> = scores.into_iter().map(|(c, s)| (c.to_string(), s)).collect();
-        ranked.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal).then_with(|| a.0.cmp(&b.0)));
+        ranked.sort_by(by_score_then_id);
         ranked.truncate(k);
         ranked
     }
@@ -195,8 +206,7 @@ impl Bm25 {
             docs.insert(cid.clone(), SavedDoc { len: *len, terms });
         }
         let saved = Saved { format: FORMAT_KIND.into(), version: FORMAT_VERSION, tokeniser: TOKENISER_VERSION.into(), k1: self.k1, b: self.b, docs };
-        std::fs::write(path, serde_json::to_vec(&saved)?).with_context(|| format!("write {}", path.display()))?;
-        Ok(())
+        atomic_write(path, &serde_json::to_vec(&saved)?)
     }
 
     pub fn load(path: &Path) -> Result<Self> {
@@ -208,7 +218,7 @@ impl Bm25 {
         if saved.tokeniser != TOKENISER_VERSION {
             bail!("{} was built with tokeniser {} not {TOKENISER_VERSION}; rebuild the index", path.display(), saved.tokeniser);
         }
-        let mut me = Bm25::new(saved.k1, saved.b);
+        let mut me = Bm25::new(saved.k1, saved.b).with_context(|| format!("{}: invalid parameters", path.display()))?;
         for (cid, d) in saved.docs {
             for (term, tf) in &d.terms {
                 me.postings.entry(term.clone()).or_default().insert(cid.clone(), *tf);

@@ -4,7 +4,7 @@
 
 A sunset is not done when the summary is written. It is done when another session, or {{OWNER}} next week, can find the work without asking anyone.
 
-`kb sunset` walks these steps and refuses to print the closing report until each is answered.
+Walk these steps in order; no tool enforces them yet.
 
 ## 1. Record
 

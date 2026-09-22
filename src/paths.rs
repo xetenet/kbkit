@@ -1,4 +1,5 @@
-use anyhow::{bail, Result};
+use anyhow::{bail, Context, Result};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 
 pub const FILE_PROJECT: &str = "STATE_BY_PROJECT.md";
@@ -8,11 +9,12 @@ pub const FILE_LINEAGE: &str = "STATE_LINEAGE.md";
 pub const FILE_OTHER: &str = "OTHER_PROJECTS.md";
 pub const FILE_MANIFEST: &str = "MANIFEST.json";
 pub const FILE_ATTENTION: &str = "ATTENTION.md";
+pub const FILE_ARCHIVAL: &str = "ARCHIVAL_PROTOCOL.md";
 
 pub const STATE_FILES: [&str; 4] = [FILE_PROJECT, FILE_TOPIC, FILE_INDEX, FILE_LINEAGE];
 
 pub const RULE_FILES: [&str; 8] = [
-    "ARCHIVAL_PROTOCOL.md",
+    FILE_ARCHIVAL,
     "VERIFIER_PROTOCOL.md",
     "SUNSET_PROTOCOL.md",
     "WORKING_AGREEMENT.md",
@@ -21,6 +23,8 @@ pub const RULE_FILES: [&str; 8] = [
     ".githooks/pre-commit",
     ".githooks/pre-push",
 ];
+
+pub const HOOK_FILES: [&str; 2] = [".githooks/pre-commit", ".githooks/pre-push"];
 
 pub fn tracked_files() -> Vec<&'static str> {
     let mut v: Vec<&'static str> = STATE_FILES.to_vec();
@@ -44,11 +48,8 @@ impl Root {
     }
 
     pub fn require(&self) -> Result<()> {
-        if !self.dir.join("ARCHIVAL_PROTOCOL.md").exists() {
-            bail!(
-                "{} is not a kb record (no ARCHIVAL_PROTOCOL.md); run `kb init --owner .. --project ..`",
-                self.dir.display()
-            );
+        if !self.dir.join(FILE_ARCHIVAL).exists() {
+            bail!("{} is not a kb record (no {FILE_ARCHIVAL}); run `kb init --owner .. --project ..`", self.dir.display());
         }
         Ok(())
     }
@@ -60,4 +61,35 @@ impl Root {
 
 pub fn to_slash(p: &Path) -> String {
     p.to_string_lossy().replace('\\', "/")
+}
+
+pub fn display_path(p: &Path) -> String {
+    let s = to_slash(p);
+    s.strip_prefix("//?/").map(|x| x.to_string()).unwrap_or(s)
+}
+
+pub fn today() -> String {
+    chrono::Local::now().format("%Y-%m-%d").to_string()
+}
+
+pub fn now_utc() -> String {
+    chrono::Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string()
+}
+
+pub fn lf(s: &str) -> String {
+    s.replace("\r\n", "\n")
+}
+
+pub fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
+    let parent = path.parent().context("atomic_write: path has no parent")?;
+    std::fs::create_dir_all(parent)?;
+    let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+    let tmp = parent.join(format!(".{name}.{}.tmp", std::process::id()));
+    {
+        let mut f = std::fs::File::create(&tmp).with_context(|| format!("create {}", tmp.display()))?;
+        f.write_all(bytes)?;
+        f.sync_all()?;
+    }
+    std::fs::rename(&tmp, path).with_context(|| format!("replace {}", path.display()))?;
+    Ok(())
 }

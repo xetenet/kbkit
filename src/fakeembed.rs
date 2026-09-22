@@ -3,7 +3,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::thread;
 
-use crate::httpsrv::{read_request, respond_json};
+use crate::httpsrv::{accept_loop, read_request, respond_json, respond_read_error};
 
 pub struct FakeEmbed {
     pub url: String,
@@ -21,10 +21,10 @@ fn vector_for(text: &str, dim: usize) -> Vec<f32> {
 }
 
 fn handle(stream: &mut TcpStream, dim: usize, poison: &str, fail_first: &AtomicUsize) -> std::io::Result<()> {
-    let req = read_request(stream)?;
-    if req.method == "GET" && req.path.starts_with("/v1/models") {
-        return respond_json(stream, "200 OK", &serde_json::json!({ "data": [{ "id": "fake-embed" }] }));
-    }
+    let req = match read_request(stream) {
+        Ok(r) => r,
+        Err(e) => return respond_read_error(stream, &e),
+    };
     if fail_first.load(Ordering::SeqCst) > 0 {
         fail_first.fetch_sub(1, Ordering::SeqCst);
         return respond_json(stream, "503 Service Unavailable", &serde_json::json!({ "error": "warming up" }));
@@ -42,28 +42,27 @@ impl FakeEmbed {
     pub fn start(dim: usize, poison: &str, fail_first: usize) -> std::io::Result<FakeEmbed> {
         let listener = TcpListener::bind("127.0.0.1:0")?;
         let addr = listener.local_addr()?;
-        listener.set_nonblocking(true)?;
         let requests = Arc::new(AtomicUsize::new(0));
         let stop = Arc::new(AtomicBool::new(false));
         let poison = poison.to_string();
         let fails = Arc::new(AtomicUsize::new(fail_first));
         let (req2, stop2) = (requests.clone(), stop.clone());
         thread::spawn(move || {
-            while !stop2.load(Ordering::SeqCst) {
-                match listener.accept() {
-                    Ok((mut stream, _)) => {
-                        req2.fetch_add(1, Ordering::SeqCst);
-                        let _ = stream.set_nonblocking(false);
-                        let _ = handle(&mut stream, dim, &poison, &fails);
-                    }
-                    Err(_) => thread::sleep(std::time::Duration::from_millis(5)),
-                }
-            }
+            accept_loop(listener, stop2, move |s| {
+                req2.fetch_add(1, Ordering::SeqCst);
+                let _ = handle(s, dim, &poison, &fails);
+            })
         });
         Ok(FakeEmbed { url: format!("http://{addr}"), dim, requests, stop })
     }
 
     pub fn stop(&self) {
         self.stop.store(true, Ordering::SeqCst);
+    }
+}
+
+impl Drop for FakeEmbed {
+    fn drop(&mut self) {
+        self.stop();
     }
 }

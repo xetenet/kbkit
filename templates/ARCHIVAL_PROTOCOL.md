@@ -12,7 +12,7 @@ Read this before editing any file in the record. Installed {{DATE}} by kbkit for
 | `STATE_LINEAGE.md` (file 4) | numbered `L<n>` entries | How {{OWNER}} arrived at each settled belief: the dated chain from prompt to landing. The genealogy, not the fact. |
 | `OTHER_PROJECTS.md` | registry | One pointer entry per venture that is not {{PROJECT}}: what it is, repo, where its own detailed store lives, standing rules, last-known status with a date. Rules a side project teaches go into file 2. Its detail does not. |
 
-`§0` at the top of file 1 is the quick-reference: the standing DO-NOT-SHIP checklist, the table of load-bearing identifiers that must never be confused, and a dated overall-status block. The session-start hook injects `§0` into every session.
+`§0` at the top of file 1 is the quick-reference: the standing DO-NOT-SHIP checklist, the table of load-bearing identifiers that must never be confused, and a dated overall-status block. Read it at the start of every session; no hook injects it yet.
 
 ## 2. Filing rules
 
@@ -35,7 +35,7 @@ Rules that apply to every entry:
 
 If unsure where something belongs, file it under the most specific file 1 section that exists. File 2 and the index can be reconciled later; a fact that never reaches file 1 is the one way to lose it.
 
-**Cadence.** While actively working, at least one of the four files is updated at least every 4 hours. The stop hook blocks ending a session when all four are stale. When {{OWNER}} signals they are stepping away, write the current state first, regardless of the clock.
+**Cadence.** While actively working, at least one of the four files is updated at least every 4 hours. When {{OWNER}} signals they are stepping away, write the current state first, regardless of the clock. No hook enforces either yet.
 
 ## 3. Rewind: git, allowlist-only, no remote
 
@@ -47,19 +47,19 @@ The record directory is a git repository that tracks **only** the files named in
 - Inspect without touching: `git show state-YYYY-MM-DD:STATE_BY_PROJECT.md`.
 - **This repository has no remote.** The pre-push hook refuses every push. It exists for rewind, not for sharing. A copy elsewhere is a separate repository, made only after a secrets scan.
 
-The pre-commit hook runs `kb lint --staged`: unresolved `§` and `L` references, missing dates, and key-shaped strings block the commit.
+The pre-commit hook runs `kb lint --staged`: unresolved `§` and `L` references and key-shaped strings block the commit. Missing dates and relative-date words are warnings; run `kb lint --strict` to see them fail.
 
 ## 4. Verify
 
-`kb verify` recomputes the hash of every rule document and hook against `MANIFEST.json` and reports any that changed since install or since the last `kb manifest accept`. A rule that changed without a matching dated note in file 2 topic C is drift, not an update. After a deliberate rule edit, run `kb manifest accept` and record the new manifest hash in file 2 topic C with the date and reason.
+`kb verify` recomputes the hash of every rule document and hook against `MANIFEST.json`, reports any that changed or went missing since install or since the last `kb manifest accept`, refuses a repository with a remote, and reports a hook that is not executable in the git index. A rule that changed without a matching dated note in file 2 topic C is drift, not an update. After a deliberate rule edit, run `kb manifest accept` and record the new manifest hash in file 2 topic C with the date and reason.
 
 ## 5. Migration of an existing log
 
-If notes already exist in chronological form, the reorganization is the first job and it is judgment work. The tooling around it is not:
+If notes already exist in chronological form, the reorganization is the first job and it is judgment work. No migration tool ships yet; do this by hand:
 
-1. `kb migrate freeze <file>` copies the original into `archive/` and records its SHA-256 in `MANIFEST.json`. The original is never edited again.
+1. Copy the original into `archive/` unchanged and record its SHA-256 in `STATE_BY_TOPIC.md` topic C. The original is never edited again.
 2. File each fact into the four files, tagging migrated entries with a provenance pointer to the original line range, e.g. `[L120-134]`.
-3. `kb migrate sample <file> --n 40` draws random passages from the frozen original. A second session or agent, never the one that migrated, checks each sampled passage landed. The miss count is written by the tool from that session's verdicts.
+3. Draw random passages from the frozen original. A second session or agent, never the one that migrated, checks each sampled passage landed and writes the miss count into topic C.
 4. Fix every miss. Swap only when a fresh sample returns zero misses.
 
 ## 6. Views are never sources

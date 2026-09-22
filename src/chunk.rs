@@ -7,7 +7,7 @@ pub const OVERLAP_SENTENCES: usize = 1;
 
 const SENT_END: &[&str] = &[". ", "! ", "? ", ".\n", "!\n", "?\n", "\u{3002}", "\u{FF01}", "\u{FF1F}"];
 
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Tier {
     Structural,
     Sentence,
@@ -24,7 +24,7 @@ impl Tier {
     }
 }
 
-#[derive(Clone, Debug, serde::Serialize)]
+#[derive(Clone, Debug)]
 pub struct ChunkMeta {
     pub block: usize,
     pub page: usize,
@@ -32,7 +32,7 @@ pub struct ChunkMeta {
     pub block_kind: String,
 }
 
-#[derive(Clone, Debug, serde::Serialize)]
+#[derive(Clone, Debug)]
 pub struct ChunkOut {
     pub text: String,
     pub meta: ChunkMeta,

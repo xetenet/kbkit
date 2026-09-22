@@ -42,7 +42,7 @@ pub struct Rule {
     pub line: usize,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, serde::Serialize)]
+#[derive(Clone, Debug, Default)]
 pub struct Decision {
     pub excluded: bool,
     pub kind: Option<String>,
@@ -51,18 +51,10 @@ pub struct Decision {
     pub line: Option<usize>,
 }
 
-#[derive(Debug)]
-pub struct Problem {
-    pub file: String,
-    pub line: usize,
-    pub rule: String,
-    pub error: String,
-}
 
 pub struct IgnoreRules {
-    pub root: PathBuf,
     rules: Vec<Rule>,
-    pub scope_problems: Vec<Problem>,
+    pub scope_problems: Vec<String>,
     manifest: BTreeMap<String, Decision>,
     manifest_order: Vec<String>,
 }
@@ -115,9 +107,6 @@ fn seg_to_regex(seg: &str) -> Result<String> {
             let mut body: String = chars[i + 1..j].iter().collect();
             if let Some(rest) = body.strip_prefix('!') {
                 body = format!("^{rest}");
-            }
-            if Regex::new(&format!("[{body}]")).is_err() {
-                bail!("bad character class '[{body}]'");
             }
             out.push('[');
             out.push_str(&body);
@@ -248,7 +237,7 @@ fn rel_of(root: &Path, p: &Path) -> String {
 }
 
 impl IgnoreRules {
-    pub fn builtin(root: &Path) -> Self {
+    pub fn builtin() -> Self {
         let mut rules = Vec::new();
         for (i, pat) in BUILTIN_SCOPE_PATTERNS.iter().enumerate() {
             if let Ok(Parsed::Rule(r)) = parse_line(pat, SCOPE, BUILTIN_RULE_FILE, i + 1, "") {
@@ -256,7 +245,6 @@ impl IgnoreRules {
             }
         }
         IgnoreRules {
-            root: root.to_path_buf(),
             rules,
             scope_problems: vec![],
             manifest: BTreeMap::new(),
@@ -265,8 +253,8 @@ impl IgnoreRules {
     }
 
     pub fn load(root: &Path, include_subfolders: bool) -> Result<Self> {
-        let mut me = Self::builtin(root);
-        let builtins = Self::builtin(root);
+        let mut me = Self::builtin();
+        let builtins = Self::builtin();
         let mut found: Vec<PathBuf> = Vec::new();
         let walker = WalkDir::new(root).follow_links(false).into_iter().filter_entry(|e| {
             if e.depth() == 0 {
@@ -299,7 +287,7 @@ impl IgnoreRules {
         Ok(me)
     }
 
-    fn parse_file(path: &Path, base: &str, problems: &mut Vec<Problem>) -> Result<Vec<Rule>> {
+    fn parse_file(path: &Path, base: &str, problems: &mut Vec<String>) -> Result<Vec<Rule>> {
         let text = match fs::read(path) {
             Ok(b) => match String::from_utf8(b) {
                 Ok(s) => s,
@@ -324,8 +312,7 @@ impl IgnoreRules {
                     if kind == PRIVILEGE {
                         bail!("PRIVILEGE: malformed privilege rule at line {lineno} of {file}: {:?}: {msg}. The run refuses to start.", raw.trim());
                     }
-                    eprintln!("kb: malformed scope rule at line {lineno} of {file}: {:?}: {msg} (rule ignored)", raw.trim());
-                    problems.push(Problem { file: file.clone(), line: lineno, rule: raw.trim().to_string(), error: msg });
+                    problems.push(format!("{file}:{lineno}: {:?}: {msg} (scope rule ignored)", raw.trim()));
                 }
             }
         }
@@ -434,9 +421,6 @@ impl IgnoreRules {
         self.manifest_order.iter().map(|k| (k.clone(), self.manifest[k].clone())).collect()
     }
 
-    pub fn rule_count(&self, include_builtin: bool) -> usize {
-        self.rules.iter().filter(|r| include_builtin || r.file != BUILTIN_RULE_FILE).count()
-    }
 }
 
 fn decision_of(r: &Rule, excluded: bool) -> Decision {

@@ -1,7 +1,4 @@
-# Allowlist-only. This repository exists to archive the canonical record with day-level rewind.
-# Everything else in this directory (boards, logs, caches, indexes, registrar output) is
-# deliberately not version-controlled here. Do NOT `git add -A`. To track a new file, add an
-# explicit `!name` line below with a dated comment saying why.
+# Allowlist-only; see ARCHIVAL_PROTOCOL.md section 3.
 *
 
 !.gitignore

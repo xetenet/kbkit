@@ -1,5 +1,4 @@
 use serde_json::Value;
-use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -194,7 +193,7 @@ fn focus_grammar_matches_kbforge() {
     for case in g["matches"].as_array().unwrap() {
         let q = case["q"].as_str().unwrap();
         let (_, cons) = parse_query(q);
-        let got = matches::<fn(&Value, &str) -> f64>(meta, &cons, None).unwrap();
+        let got = matches(meta, &cons, None).unwrap();
         assert_eq!(got, case["ok"].as_bool().unwrap(), "matches({q:?})");
     }
 }
@@ -257,5 +256,4 @@ fn ignore_rules_match_kbforge() {
     }
     let _ = fs::remove_dir_all(&td);
     assert!(mismatches.is_empty(), "ignore mismatches:\n{}", mismatches.join("\n"));
-    let _unused: HashMap<String, String> = HashMap::new();
 }

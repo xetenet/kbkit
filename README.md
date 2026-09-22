@@ -28,7 +28,7 @@ cargo build --release --locked
 
 `rust-toolchain.toml` pins the exact compiler. On a Windows machine that has both a GNU and an MSVC toolchain of that version installed, rustup may pick the GNU one and fail on `dlltool`; set a directory override to the MSVC toolchain. That override is local to the machine and does not change the pin.
 
-Requirements: git on PATH. Nothing else. There is no network access in any command.
+Requirements: git on PATH. Nothing else. No command reaches the network except the embedding endpoint you name and the HTTP port you bind.
 
 ## Verify what you were given
 
@@ -55,18 +55,19 @@ Then read `WORKING_AGREEMENT.md`. It is short and it points at everything else.
 
 | Command | What it does |
 |---|---|
-| `kb init --owner .. --project .. [--force] [--no-selftest]` | Writes the record and rule documents, initializes the git repository with hooks and no remote, writes `MANIFEST.json`, runs the selftest. Exits non-zero if the selftest fails. |
+| `kb init --owner .. --project .. [--force] [--no-selftest]` | Writes the record and rule documents, initializes the git repository with the hooks staged executable and no remote, writes `MANIFEST.json`, runs the selftest. Exits non-zero if the selftest fails. A re-run never re-baselines the manifest: it verifies instead and exits non-zero on drift. `--force` rewrites the rule documents only; the state files always belong to the operator. |
 | `kb lint [--strict] [--staged]` | Resolves every `§` and `L` reference, checks dates, checks index freshness, scans for key-shaped strings. `--staged` also scans staged blobs; the pre-commit hook runs this. Errors fail; `--strict` makes warnings fail too. |
-| `kb verify` | Recomputes rule-file hashes against the manifest and refuses a repository that has a remote. |
+| `kb verify` | Recomputes every rule file's hash against the manifest, reports modified and missing files, refuses a repository that has a remote or a hook that is not executable in the index, and reports UNVERIFIED outside a git repository. |
 | `kb manifest accept` | Re-baselines the manifest after a deliberate rule edit and prints the new hash to record in topic C. |
 | `kb manifest show` | Prints the manifest. |
 | `kb manifest source --dir <checkout>` | Prints a source-tree manifest and its hash. |
 | `kb selftest [--keep]` | Builds a throwaway record in a temp directory and drives every control red and green. |
 | `kb git tag` | Tags HEAD `state-YYYY-MM-DD`. |
 | `kb git rewind <tag> <file>..` | Restores files from a day tag and commits the restore. Never resets. |
-| `kb ingest [--embed-url URL] [--embed-model M] [--query-instruct S]` | Indexes the root directory into `.kb/`: ignore rules, reader, chunker, lexical index, and the dense index when an endpoint is given (also `KB_EMBED_URL`). Exits non-zero if any file was unreadable or any chunk failed to embed. |
+| `kb ingest [--embed-url URL] [--embed-model M] [--query-instruct S]` | Indexes the root directory into `.kb/`: ignore rules, reader, chunker, lexical index, and the dense index when an endpoint is given (also `KB_EMBED_URL`). Every store file is written only after all reading and embedding succeeded, each through a temp file and rename. Exits non-zero if any file was unreadable or too large, any chunk failed to embed, or the endpoint died mid-run. |
 | `kb search "<query>" [-k N] [--json] [--full]` | Literal, lexical, and dense arms fused; relevance labeled; verbatim passages with document, section, tier, and per-arm ranks. |
-| `kb serve [--stdio] [--http HOST:PORT] [--embed-url URL] [--no-embed]` | The six read-only tools over MCP on stdio (default) and/or plain HTTP on a local port. The embedding endpoint defaults to the one recorded at ingest. |
+| `kb serve [--stdio] [--http HOST:PORT] [--embed-url URL] [--no-embed]` | The six read-only tools over MCP on stdio (default) and/or plain HTTP on a local port, from one shared in-memory index. The embedding endpoint defaults to the one recorded at ingest (also `KB_EMBED_URL`). |
+| `kb explain <path>` | The `git check-ignore -v` answer for a path under the root: which `.kbignore` rule, file, and line decided it, in a sentence. |
 
 `--root <dir>` or `KB_ROOT` selects the record; the default is the current directory.
 
@@ -99,7 +100,7 @@ The four state files and the registry are written once and then belong to the op
 
 ### `manifest`
 
-What: SHA-256 over the rule documents and hooks, saved as `MANIFEST.json`; `verify` recomputes and diffs; `source_tree` does the same over a source checkout.
+What: SHA-256 over the rule documents and hooks, saved as `MANIFEST.json`; building it fails if any rule file is missing; `verify` recomputes over the union of the manifest and the rule list so a deleted file is reported missing rather than accepted; `source_tree` does the same over a source checkout, skipping hidden directories and `__pycache__`.
 Why: a rule that was quietly softened is the failure mode of a record maintained by models. The hash makes an edit to a rule a visible event that has to be accepted on purpose and recorded with a reason. The manifest's own hash is recorded in the state files at install so the record carries a statement of its rules that the manifest cannot rewrite about itself. `verify` also refuses a repository with a remote, because the record must never be pushed; the pre-push hook refuses the act and `verify` refuses the configuration.
 
 ### `secrets`
@@ -109,12 +110,12 @@ Why: once secret material is in git history it cannot be recalled. The scan repo
 
 ### `lint`
 
-What: five checks over the record. Every `§` reference in any state file resolves to a heading in file 1. Every `L` reference in the index resolves to a heading in file 4. Every entry carries an absolute date and no relative-date word. File 1 or file 2 modified more recently than the index is reported. Key-shaped strings are errors.
+What: five checks over the record. Every `§` reference in any state file resolves to a heading in file 1. Every `L` reference in an index entry's citation tail, the part after the last em dash, resolves to a heading in file 4, so an "L1" in prose is not a citation. Every entry carries a calendar-valid date and no relative-date word. File 1 or file 2 committed more recently than the index, by git history when the record is a repository and by modification time otherwise, is reported. Key-shaped strings are errors, scanned in every tracked file and in `archive/`, read leniently so a non-UTF-8 byte cannot hide a key, and an unreadable tracked file is itself an error.
 Why: the record's structure is its retrieval. A `§` that points at nothing is a fact the next session cannot find. A missing date is a fact that cannot be judged for rot. The index check is the Registrar's daily coherence question made mechanical. Reference and secret failures are errors and block a commit; date and freshness findings are warnings so an existing record can adopt the tool and pay down the list.
 
 ### `gitrepo`
 
-What: thin wrappers over the git command: init with `core.hooksPath=.githooks` and `core.autocrlf=false`, remote listing, staged-file listing and staged-blob reading, add, commit, day tags, and rewind as checkout-then-commit.
+What: thin wrappers over the git command: init with `core.hooksPath=.githooks` and `core.autocrlf=false`, staging the hooks with the executable bit set in the index so a record moved to macOS or Linux keeps working hooks, remote listing, index modes, last-commit time per file, staged-file listing and staged-blob reading, add, commit, day tags, and rewind as checkout-then-commit.
 Why: hooks live inside the record directory so the manifest covers them; a hook in `.git/hooks` is invisible to the hash. `autocrlf=false` keeps the hook scripts runnable by `sh` on Windows. Rewind is never a reset: history is kept, so a botched rewind is itself rewindable.
 
 ### `init`
@@ -124,7 +125,7 @@ Why: the install has to be a single command with a single exit code, because the
 
 ### `selftest`
 
-What: builds a throwaway record in a temp directory and, for each control, applies the mutation that must make it fail and then the restore that must make it pass. Prints a table with a red column and a green column and exits non-zero unless every row has both.
+What: builds a throwaway record in a temp directory and, for each control, applies the mutation that must make it fail and then the restore that must make it pass. Prints a table with a red column and a green column and exits non-zero unless every row has both; a row that only proves a green path prints `n/a` in the red column rather than a claimed red. The temp directory is removed on every exit path unless `--keep` is given.
 Why: a control that has never been seen failing has proven nothing. The controls covered: lint on a clean record, an unresolved `§`, an unresolved `L`, a key-shaped string, a clean commit passing through the hook, a commit carrying a key-shaped line refused by the hook, a push refused by the hook and the remote flagged by `verify`, and a modified rule document detected by `verify`. The fake key used in the test is assembled at runtime so the source tree itself never contains one.
 
 ### `cli` and `main`
@@ -136,9 +137,9 @@ Why: the exit code is the contract. Hooks, schedulers, and models read nothing e
 
 kbforge is a 45,000-line Python appliance for verbatim retrieval over client corpora. Its ingestion and retrieval core was cherry-picked into kbkit as native Rust so the knowledge base can be searched without a second install. What was taken, what was left, and how the port was checked:
 
-**Reference, not reimplementation.** kbforge's Python runs on the build machine, so `tests/golden/make_golden.py` drives the original code over fixed inputs and records its outputs as JSON. `tests/golden.rs` runs the Rust port over the same inputs and compares: tokens exactly, BM25 scores and reciprocal-rank fusion to nine decimals, chunk boundaries and tiers exactly, block texts and section locators exactly, decoded bytes exactly, the constraint grammar's parse and match results exactly, extracted dates and spans exactly, and every ignore decision with its causing rule and line. That is the independent reference the verifier protocol asks for. Ten golden suites, all passing. A composed check sits above them: `tests/golden/compare_service.py` builds the same corpus with kbforge's own pipeline, serves it with kbforge's own MCP service, and compares search order for five queries, coverage tiers, and the source list against `kb serve` over the same files. It matches. Its one finding during the port was the literal stage's two guards, a six-word minimum and no promotion when more than k chunks contain the phrase, which the port had left out and which are now shared by the CLI search and the service.
+**Reference, not reimplementation.** kbforge's Python runs on the build machine, so `tests/golden/make_golden.py` drives the original code over fixed inputs and records its outputs as JSON. `tests/golden.rs` runs the Rust port over the same inputs and compares: tokens exactly, BM25 scores and reciprocal-rank fusion to nine decimals, chunk boundaries and tiers exactly, block texts and section locators exactly, decoded bytes exactly, the constraint grammar's parse and match results exactly, extracted dates exactly and their spans after byte-to-character conversion, and every ignore decision with its causing rule and line. That is the independent reference the verifier protocol asks for. Ten golden suites, all passing. A composed check sits above them: `tests/golden/compare_service.py` builds the same corpus with kbforge's own pipeline, serves it with kbforge's own MCP service, and compares search order for five queries, coverage tiers, and the source list against `kb serve` over the same files. It is not run by `cargo test`; it needs kbforge's Python on the machine. Last run 2026-09-21 on the three protocol documents of this record (VERIFIER, ARCHIVAL, SUNSET) at commit 2c51780: match on all five orders, tiers, and sources. Its one finding during the port was the literal stage's two guards, a six-word minimum and no promotion when more than k chunks contain the phrase, which the port had left out and which are now shared by the CLI search and the service.
 
-**Left out on purpose.** PDF, EPUB, and email readers; the privilege quarantine; the signal extractors; the Merkle ingest log; the cross-encoder reranker; the MCP service. The record is Markdown and text, and each of those is a separate decision with its own weight. The `.kbignore` parser keeps the `[privilege]` section and fails closed on a malformed privilege rule, because that costs nothing and the rule may matter later.
+**Left out on purpose.** PDF, EPUB, and email readers; the privilege quarantine; the signal extractors; the Merkle ingest log; the cross-encoder reranker. The record is Markdown and text, and each of those is a separate decision with its own weight. The `.kbignore` parser keeps the `[privilege]` section and fails closed on a malformed privilege rule, because that costs nothing and the rule may matter later.
 
 **Known divergences from kbforge.** A no-match ignore decision carries no kind, where kbforge's dataclass defaults it to "scope". HTML is stripped by a small tag remover, not kbforge's structure-preserving one. The floor's calibration tie-break is not golden-verified because no calibration fixture exists yet. The per-chunk heading path is not ported; chunks carry the block's running section instead, which is what kbforge's chunk metadata also carries.
 
@@ -159,7 +160,7 @@ Why: every one of those rules cost kbforge a real defect, and each is the kind a
 
 ### `chunk`
 
-What: the fallback ladder. Pack parser blocks without splitting one; if a block is too big, split at sentence ends with one sentence of overlap; if there are no sentence ends, cut blind and say so through the tier. Target 2,800 characters, hard maximum 3,400, minimum 200, and a document shorter than the minimum becomes its own single chunk instead of vanishing.
+What: the fallback ladder. Pack parser blocks without splitting one; if a block is too big, split at sentence ends with one sentence of overlap; if there are no sentence ends, cut blind and say so through the tier. Target 2,800 characters, hard maximum 3,400, minimum 200, and a document shorter than the minimum becomes its own single chunk instead of vanishing. Document warnings from the reader carry a code word only. `whole_document_below_min_block`: every block was shorter than the minimum, so the whole text is one block. `no_text_extracted`: the document yielded nothing. `not_prose`: no sentence-ending punctuation at prose density, which is what navigation chrome and unrecovered OCR look like; it labels, it does not reject.
 Why: the chunk is the deliverable a reader sees, sized for comprehension. The tier is recorded so a query can tell "nothing matched" from "this document was cut blind". Lengths are measured in characters, not bytes, to match the reference.
 
 ### `bm25`
@@ -174,7 +175,7 @@ Why: cosine, BM25, and cross-encoder scores are not commensurable, and adding th
 
 ### `floor`
 
-What: the relevance floor. Three verdicts, strong, weak, and uncalibrated, never a boolean. It labels and never filters. Thresholds live in the store beside the index with the evidence they were measured from, and an absent floor reports uncalibrated in band. Calibration sweeps observed scores maximizing kept answers minus a stated cost times admitted noise.
+What: the relevance floor. Three verdicts, strong, weak, and uncalibrated, never a boolean. It labels and never filters. Thresholds live in the store beside the index with the evidence they were measured from, and an absent floor reports uncalibrated in band. Calibration tooling is not ported; a `floor.json` written by kbforge's calibrator is read as is.
 Why: the top row of a search over the wrong corpus is noise wearing the clothes of an answer. The best threshold also rejects one real answer in eight, and a hidden answer is indistinguishable from an absent one, so results always come back, marked.
 
 ### `vindex`
@@ -192,9 +193,11 @@ Why: a long build has to ride out a server restart, and one oversized chunk must
 What: the store lives in `.kb/` under the ingested directory: chunk texts, document records with hashes, the configuration and its hash, the lexical index, the vector index, the floor, the ignore manifest, and the ingest report. `kb ingest` walks the directory under the ignore rules, reads and chunks, rebuilds the lexical index exactly, embeds what has no matching signature, and writes a report that ends with a NOT done section. `kb search` runs the arms that exist, fuses, labels with the floor, and prints verbatim passages with document, section, tier, and per-arm ranks.
 Why: the report's NOT done section is the honest form of a partial result. An index built lexical-only says so on every search.
 
+Measured on this machine, debug build, lexical only: five documents totaling 1.1 MB, 491 chunks, 4 seconds. Dense against Qwen3-Embedding-0.6B f16 in llama.cpp: 491 chunks at dim 1024 in 5 minutes 47 seconds; the re-run reused all 491 in 0.4 seconds.
+
 ### `fakeembed`
 
-What: a forty-line HTTP server on a random local port that answers `/v1/embeddings` with deterministic vectors, returns them in reversed order, rejects any input containing a poison marker with 400, and can be told to fail its first N requests with 503.
+What: a test double on a random local port that answers `/v1/embeddings` with deterministic vectors, returns them in reversed order, rejects any input containing a poison marker with 400, and can be told to fail its first N requests with 503. It stops when dropped.
 Why: the dense path needs red runs that do not depend on a model being up. The selftest uses it to prove that batch order is restored, the poison chunk is isolated, the retry survives two 503s, a dense ingest reuses every vector on the second run, search reaches the right document, and a tampered vector file is refused.
 
 ### `focus`
@@ -204,26 +207,24 @@ Why: a constraint is a requirement, not a preference. A chunk that fails one is 
 
 ### `dates`
 
-What: the first calendar date stated in a chunk, in document order: ISO, numeric with a consistent separator, month-name first, day first. Real dates only, checked by the calendar. No relative dates, no bare years, nothing after a version-like word.
+What: the first calendar date stated in a chunk, in document order: ISO, numeric with a consistent separator, month-name first, day first. Real dates only, checked by the calendar. No relative dates, no bare years, and no numeric date with separators after a version-like word.
 Why: the timeline tool arranges chunks by a label the extractor derived, and a date that was guessed would read as history that changed between runs.
 
 ### `service`
 
-What: the six read-only tools ported from kbforge's MCP service over the kbkit store: `kb_search`, `kb_get`, `kb_sources`, `kb_coverage`, `kb_fields`, `kb_timeline`. Every response carries a `notes` list built from a closed set of templates, each prefixed with its code, and every text field is a byte-for-byte chunk. Chunk ids are content-derived, so the service recomputes each id from its stored text at open and reports any chunk that no longer hashes to its own id as `integrity_verified: false`, with a note on every response that carries it.
-Why: this is the one surface reachable by text a model was handed by a document, so it composes nothing and interprets only where a reader can check the source. The notes are in band rather than on stderr because the reader is a model in another process. Divergences from kbforge: no snapshots or Merkle log, so the snapshot id is the hash of the document table and the ingest report supplies the offered-versus-indexed counts; no email lane, so every timeline date comes from the chunk's text; no privilege statuses, so verification reports `not_recorded` for the whole corpus rather than pretending.
+What: the six read-only tools ported from kbforge's MCP service over the kbkit store: `kb_search`, `kb_get`, `kb_sources`, `kb_coverage`, `kb_fields`, `kb_timeline`. Every response carries a `notes` list built from a closed set of templates, each prefixed with its code; an unknown code is a programming error and panics rather than rendering. Every text field is a byte-for-byte chunk. Chunk ids are content-derived, so the service recomputes each id from its stored text at open and reports any chunk that no longer hashes to its own id as `integrity_verified: false`, with a note on every search, get, and timeline response that carries one. Query length and constraint count are bounded; a topical phrase is embedded once per query, not once per chunk; a constrained query ranks the whole eligible set rather than a truncated pool; a dead embedding endpoint costs one attempt at query time.
+Why: this is the one surface reachable by text a model was handed by a document, so it composes nothing and interprets only where a reader can check the source. The notes are in band rather than on stderr because the reader is a model in another process. Divergences from kbforge: no snapshots or Merkle log, so the snapshot id is the hash of the document table and the ingest report supplies the offered-versus-indexed counts, reported as unknown when the report is absent; no email lane, so every timeline date comes from the chunk's text; no privilege statuses, so verification reports `not_recorded` for the whole corpus rather than pretending; no seen-history, so each result carries one ingest timestamp rather than first and last seen.
 
 ### `mcp` and `httpapi`, on `httpsrv`
 
-What: `kb serve --stdio` speaks MCP over newline-delimited JSON-RPC on stdin and stdout for Claude Code and any MCP client: initialize, tools list, tools call, ping. `kb serve --http 127.0.0.1:7378` exposes the same six tools to models that speak plain HTTP: `GET /health`, `GET /tools`, `POST /tools/<name>` with a JSON body of arguments. Both can run at once. `httpsrv` is the forty-line request reader and responder both the API and the fake embedding server share.
+What: `kb serve --stdio` speaks MCP over newline-delimited JSON-RPC on stdin and stdout for Claude Code and any MCP client: initialize, tools list, tools call, ping. `kb serve --http 127.0.0.1:7378` exposes the same six tools to models that speak plain HTTP: `GET /health`, `GET /tools`, `POST /tools/<name>` with a JSON body of arguments. Both can run at once. `httpsrv` is the request reader, responder, and accept loop both the API and the fake embedding server share: a read timeout, an 8 KiB header cap, a 1 MiB body cap, one thread per connection with panics contained, and a Host check that answers 421 to anything but localhost or the bound address.
 Why: local models and agent runtimes do not all speak MCP, and two transports over one tool table costs less than a second tool table. Every tool is annotated read-only, and the control behind the annotation is that no write path exists in the service module.
-
-Measured on this machine, debug build, lexical only: five documents totaling 1.1 MB, 491 chunks, 4 seconds. Dense against Qwen3-Embedding-0.6B f16 in llama.cpp: 491 chunks at dim 1024 in 5 minutes 47 seconds; the re-run reused all 491 in 0.4 seconds.
 
 ## Not built yet
 
-These are on the plan and are not in the binary. Nothing in the record claims otherwise.
+These are on the plan and are not in the binary. The rule documents `kb init` writes say so where they would otherwise assume them.
 
-- **Harness hooks as the binary.** `kb hook start|stop|compact` for session-start injection of `§0` and `ATTENTION.md`, stop-blocking when all four state files are stale past 4 hours with a time-boxed skip marker, and compaction guards that demand an UNFILED STATE section. Installed per harness with `kb hooks install --harness claude-code`; other harnesses get the git-hook substitute and an UNVERIFIED line for what it cannot cover.
+- **Harness hooks as the binary.** `kb hook start|stop|compact` for session-start injection of `§0` and `ATTENTION.md`, stop-blocking when all four state files are stale past 4 hours with a time-boxed skip marker, and compaction guards that demand an UNFILED STATE section. Installed per harness with `kb hooks install --harness claude-code`; other harnesses get the git-hook substitute and an UNVERIFIED line for what it cannot cover. Until then the working agreement says the cadence is on the operator.
 - **Board.** `kb board` threads, statuses, advisory file claims with expiry, inbox and reply, rendered as one local HTML page.
 - **Sunset.** `kb sunset` walking the seven steps and refusing the closing report until each is answered.
 - **Registrar.** `kb registrar run [--deep]` producing the harvest bundle, calling a local model, validating every proposal with lint before applying, writing rejects to a directory the apply step cannot read, ending every report with NOT checked this run.

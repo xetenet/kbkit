@@ -38,7 +38,7 @@
 - (none yet)
 
 ## K
-1. **kbkit** (the toolkit that maintains this record: init, lint, verify, hooks, board, registrar, selftest; installed {{DATE}}) — §1; C, M
+1. **kbkit** (the toolkit that maintains this record: init, lint, verify, git hooks, ingest, search, serve, selftest; installed {{DATE}}) — §1; C, M
 
 ## L
 - (none yet)

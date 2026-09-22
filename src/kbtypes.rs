@@ -16,7 +16,7 @@ pub fn normalise(s: &str) -> String {
 }
 
 pub fn digest_bytes(b: &[u8]) -> String {
-    hex::encode(Sha256::digest(b))
+    format!("{:x}", Sha256::digest(b))
 }
 
 pub fn digest_text(t: &str) -> String {
