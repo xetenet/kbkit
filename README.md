@@ -282,6 +282,10 @@ Why: the source manifest is the identity; the artifacts are derived, and the pag
 
 ## Last recorded runs
 
+- 2026-09-22, commit 2efe70c, Windows build machine: `kb selftest` PASS, 27 controls; `cargo clippy --all-targets` 0 warnings; `cargo test --test golden` 11 passed, fixtures from kbforge a074525.
+- 2026-09-22, commit 2efe70c, Linux artifact inside WSL Ubuntu: `kb selftest` PASS, 27 controls.
+- 2026-09-22, commit 2efe70c: `tests/golden/compare_service.py` over the three protocol documents of this record (VERIFIER, ARCHIVAL, SUNSET), lexical and literal arms only: MATCH on 5 search orders, coverage tiers, sources.
+
 ## License
 
 MIT.
