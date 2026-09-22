@@ -6,7 +6,7 @@ use std::path::Path;
 use crate::bm25::Bm25;
 use crate::embed::Embedder;
 use crate::floor::{Floor, Verdict};
-use crate::fusion::{fuse, literal_matches, Hit};
+use crate::fusion::{fuse, literal_ids, Hit};
 use crate::store::Store;
 use crate::vindex::VectorIndex;
 
@@ -87,7 +87,7 @@ pub fn run(root: &Path, query: &str, opts: &Opts) -> Result<Answer> {
     };
 
     let texts: Vec<(&String, &String)> = chunks.iter().map(|(id, c)| (id, &c.text)).collect();
-    let literal = literal_matches(query, texts.into_iter());
+    let literal = literal_ids(query, texts.into_iter(), opts.k);
     if !literal.is_empty() {
         arms.push("literal".into());
     }

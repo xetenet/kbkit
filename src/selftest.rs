@@ -10,7 +10,10 @@ use crate::init;
 use crate::lint;
 use crate::manifest;
 use crate::paths::{tracked_files, Root, FILE_INDEX, FILE_PROJECT, FILE_TOPIC};
+use crate::httpapi;
+use crate::mcp;
 use crate::search;
+use crate::service::KnowledgeServer;
 use crate::store::Store;
 use crate::vindex::VectorIndex;
 
@@ -158,6 +161,72 @@ fn check_vindex_tamper(tmp: &Path) -> Result<Check> {
     Ok(Check { name: "vindex.tamper", red, green, note: "edited vectors.f32 refused by hash; restored file loads".into() })
 }
 
+fn open_corpus_server(tmp: &Path, fake: &FakeEmbed) -> Result<KnowledgeServer> {
+    let corpus = tmp.join("corpus").canonicalize()?;
+    let mut e = Embedder::new(&fake.url, "fake", "");
+    e.retry_base_secs = 0;
+    KnowledgeServer::open(&corpus, Some(e))
+}
+
+fn check_mcp(tmp: &Path, fake: &FakeEmbed) -> Result<Check> {
+    let mut server = open_corpus_server(tmp, fake)?;
+    let rpc = |id: i64, method: &str, params: serde_json::Value| serde_json::json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params });
+    let init = mcp::handle(&mut server, &rpc(1, "initialize", serde_json::json!({ "protocolVersion": "2025-03-26" }))).unwrap();
+    let notified = mcp::handle(&mut server, &serde_json::json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }));
+    let list = mcp::handle(&mut server, &rpc(2, "tools/list", serde_json::json!({}))).unwrap();
+    let names: Vec<String> = list["result"]["tools"].as_array().map(|a| a.iter().filter_map(|t| t["name"].as_str().map(|s| s.to_string())).collect()).unwrap_or_default();
+    let bad = mcp::handle(&mut server, &rpc(3, "tools/call", serde_json::json!({ "name": "kb_get", "arguments": { "chunk_id": "0000000000000000" } }))).unwrap();
+    let unknown = mcp::handle(&mut server, &rpc(4, "nope/method", serde_json::json!({}))).unwrap();
+    let search = mcp::handle(&mut server, &rpc(5, "tools/call", serde_json::json!({ "name": "kb_search", "arguments": { "query": "Kepler wrote three laws", "k": 2 } }))).unwrap();
+    let first_id = search["result"]["structuredContent"]["results"][0]["chunk_id"].as_str().unwrap_or("").to_string();
+    let got = mcp::handle(&mut server, &rpc(6, "tools/call", serde_json::json!({ "name": "kb_get", "arguments": { "chunk_id": first_id } }))).unwrap();
+    let red = bad["result"]["isError"] == serde_json::json!(true) && unknown["error"]["code"] == serde_json::json!(-32601);
+    let green = init["result"]["protocolVersion"] == serde_json::json!("2025-03-26")
+        && notified.is_none()
+        && names.len() == 6
+        && names.iter().all(|n| crate::service::TOOL_NAMES.contains(&n.as_str()))
+        && search["result"]["isError"] == serde_json::json!(false)
+        && search["result"]["structuredContent"]["results"][0]["source_path"].as_str().map(|p| p.ends_with("three.md")).unwrap_or(false)
+        && got["result"]["structuredContent"]["text"].as_str().map(|t| t.contains("Kepler")).unwrap_or(false);
+    Ok(Check { name: "mcp.stdio-rpc", red, green, note: "unknown chunk and unknown method refused; initialize/list/search/get round-trip".into() })
+}
+
+fn check_http(tmp: &Path, fake: &FakeEmbed) -> Result<Check> {
+    let server = open_corpus_server(tmp, fake)?;
+    let (addr, stop) = httpapi::start(server, "127.0.0.1:0")?;
+    let base = format!("http://{addr}");
+    let tools: serde_json::Value = ureq::get(&format!("{base}/tools")).call()?.into_json()?;
+    let bad = ureq::post(&format!("{base}/tools/kb_get")).send_json(serde_json::json!({ "chunk_id": "0000000000000000" }));
+    let red = matches!(bad, Err(ureq::Error::Status(400, _)));
+    let cov: serde_json::Value = ureq::post(&format!("{base}/tools/kb_coverage")).send_json(serde_json::json!({}))?.into_json()?;
+    let hit: serde_json::Value = ureq::post(&format!("{base}/tools/kb_search")).send_json(serde_json::json!({ "query": "orbital mechanics ellipse", "k": 1 }))?.into_json()?;
+    stop.store(true, std::sync::atomic::Ordering::SeqCst);
+    let green = tools.as_array().map(|a| a.len()) == Some(6)
+        && cov["chunks_searchable"].as_u64().unwrap_or(0) >= 3
+        && hit["results"][0]["source_path"].as_str().map(|p| p.ends_with("three.md")).unwrap_or(false);
+    Ok(Check { name: "http.tools-api", red, green, note: "bad chunk id is 400; tools list, coverage, and search answer".into() })
+}
+
+fn check_integrity(tmp: &Path, fake: &FakeEmbed) -> Result<Check> {
+    let corpus = tmp.join("corpus").canonicalize()?;
+    let store = Store::at(&corpus);
+    let orig = store.load_chunks()?;
+    let mut tampered = orig.clone();
+    let victim = tampered.keys().next().cloned().unwrap_or_default();
+    if let Some(c) = tampered.get_mut(&victim) {
+        c.text.push_str(" (altered after ingest)");
+    }
+    store.save_chunks(&tampered)?;
+    let srv = open_corpus_server(tmp, fake)?;
+    let cov = srv.kb_coverage();
+    let got = srv.kb_get(&victim)?;
+    let red = cov["integrity_failed_chunks"] == serde_json::json!(1) && got["integrity_verified"] == serde_json::json!(false) && got["notes"].as_array().map(|n| n.iter().any(|x| x.as_str().unwrap_or("").starts_with("[integrity_failed]"))).unwrap_or(false);
+    store.save_chunks(&orig)?;
+    let srv = open_corpus_server(tmp, fake)?;
+    let green = srv.kb_coverage()["integrity_failed_chunks"] == serde_json::json!(0) && srv.kb_get(&victim)?["integrity_verified"] == serde_json::json!(true);
+    Ok(Check { name: "service.integrity", red, green, note: "altered chunk text fails its own id and is flagged; restored text verifies".into() })
+}
+
 pub fn run(keep: bool) -> Result<bool> {
     let tmp = temp_root();
     fs::create_dir_all(&tmp)?;
@@ -201,6 +270,9 @@ pub fn run(keep: bool) -> Result<bool> {
     checks.push(check_embed_retry(8)?);
     checks.push(check_dense_ingest(&tmp, &fake)?);
     checks.push(check_vindex_tamper(&tmp)?);
+    checks.push(check_mcp(&tmp, &fake)?);
+    checks.push(check_http(&tmp, &fake)?);
+    checks.push(check_integrity(&tmp, &fake)?);
     fake.stop();
 
     println!("{:<28} {:<6} {:<6} note", "control", "red", "green");

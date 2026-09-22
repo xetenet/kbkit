@@ -2,7 +2,7 @@ use anyhow::Result;
 use clap::{Parser, Subcommand};
 use std::path::PathBuf;
 
-use crate::{gitrepo, ingest, init, lint, manifest, paths::Root, search, selftest};
+use crate::{embed::Embedder, gitrepo, httpapi, ingest, init, lint, manifest, mcp, paths::Root, search, selftest, service::KnowledgeServer, store::Store};
 
 #[derive(Parser)]
 #[command(name = "kb", version, about = "Knowledge-base toolkit")]
@@ -61,6 +61,23 @@ pub enum Cmd {
         #[arg(long)]
         full: bool,
     },
+    Serve {
+        #[arg(long)]
+        stdio: bool,
+        #[arg(long)]
+        http: Option<String>,
+        #[arg(long, env = "KB_EMBED_URL")]
+        embed_url: Option<String>,
+        #[arg(long)]
+        no_embed: bool,
+    },
+}
+
+pub fn open_server(root: &Root, embed_url: Option<String>, no_embed: bool) -> Result<KnowledgeServer> {
+    let config = Store::at(&root.dir).load_config()?;
+    let url = if no_embed { None } else { embed_url.or(config.embed_url.clone()) };
+    let embedder = url.map(|u| Embedder::new(&u, config.embed_model.as_deref().unwrap_or("qwen3-embed"), &config.query_instruct));
+    KnowledgeServer::open(&root.dir, embedder)
 }
 
 #[derive(Subcommand)]
@@ -137,6 +154,27 @@ pub fn run(cli: Cli) -> Result<i32> {
             let answer = search::run(&root.dir, &query, &search::Opts { k, json, full })?;
             search::print(&answer, json)?;
             Ok(0)
+        }
+        Cmd::Serve { stdio, http, embed_url, no_embed } => {
+            let server = open_server(&root, embed_url.clone(), no_embed)?;
+            match (stdio || http.is_none(), http) {
+                (true, Some(bind)) => {
+                    let second = open_server(&root, embed_url, no_embed)?;
+                    let (addr, _stop) = httpapi::start(second, &bind)?;
+                    eprintln!("kb: http api on http://{addr}");
+                    mcp::serve_stdio(server)?;
+                    Ok(0)
+                }
+                (true, None) => {
+                    mcp::serve_stdio(server)?;
+                    Ok(0)
+                }
+                (false, Some(bind)) => {
+                    httpapi::serve_blocking(server, &bind)?;
+                    Ok(0)
+                }
+                (false, None) => unreachable!(),
+            }
         }
         Cmd::Git { cmd } => {
             root.require()?;

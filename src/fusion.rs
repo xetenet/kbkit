@@ -38,23 +38,30 @@ pub fn rrf(rankings: &[Vec<(String, f64)>], k: usize, weights: Option<&[f64]>) -
     out
 }
 
-pub fn literal_key(s: &str) -> String {
-    s.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase()
-}
+pub const MIN_LITERAL_WORDS: usize = 6;
 
-pub fn literal_matches<'a, I>(query: &str, texts: I) -> Vec<String>
+pub fn literal_ids<'a, I>(query: &str, texts: I, k: usize) -> Vec<String>
 where
     I: IntoIterator<Item = (&'a String, &'a String)>,
 {
-    let q = literal_key(query);
-    if q.is_empty() {
+    if query.split_whitespace().count() < MIN_LITERAL_WORDS {
+        return vec![];
+    }
+    let terms = crate::bm25::tokenise(query);
+    if terms.is_empty() {
         return vec![];
     }
     let mut out: Vec<String> = texts
         .into_iter()
-        .filter(|(_, t)| literal_key(t).contains(&q))
+        .filter(|(_, t)| {
+            let hay = crate::bm25::tokenise(t);
+            hay.len() >= terms.len() && hay.windows(terms.len()).any(|w| w == terms.as_slice())
+        })
         .map(|(id, _)| id.clone())
         .collect();
+    if out.len() > k {
+        return vec![];
+    }
     out.sort();
     out
 }
@@ -80,14 +87,24 @@ pub fn fuse(dense: Option<&[(String, f64)]>, lexical: Option<&[(String, f64)]>, 
     let fused = rrf(&rankings, DEFAULT_RRF_K, None);
     let ranks: Vec<HashMap<String, usize>> = rankings.iter().map(|r| competition_ranks(r)).collect();
     let mut hits: Vec<Hit> = Vec::new();
+    for (id, score) in &fused {
+        if literal.contains(id) {
+            hits.push(Hit { id: id.clone(), fused: *score, literal: true, arm_scores: HashMap::new(), arm_ranks: HashMap::new() });
+        }
+    }
     for id in literal {
-        hits.push(Hit { id: id.clone(), fused: f64::INFINITY, literal: true, arm_scores: HashMap::new(), arm_ranks: HashMap::new() });
+        if !fused.iter().any(|(f, _)| f == id) {
+            hits.push(Hit { id: id.clone(), fused: 0.0, literal: true, arm_scores: HashMap::new(), arm_ranks: HashMap::new() });
+        }
     }
     for (id, score) in fused {
-        if literal.contains(&id) {
-            continue;
+        if !literal.contains(&id) {
+            hits.push(Hit { id, fused: score, literal: false, arm_scores: HashMap::new(), arm_ranks: HashMap::new() });
         }
-        hits.push(Hit { id, fused: score, literal: false, arm_scores: HashMap::new(), arm_ranks: HashMap::new() });
+    }
+    let n_literal = hits.iter().filter(|h| h.literal).count();
+    for (i, h) in hits.iter_mut().take(n_literal).enumerate() {
+        h.arm_ranks.insert("literal".into(), i + 1);
     }
     for h in hits.iter_mut() {
         for (i, (name, r)) in arms.iter().enumerate() {

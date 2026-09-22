@@ -177,6 +177,49 @@ fn decode_and_sniff_match_kbforge() {
 }
 
 #[test]
+fn focus_grammar_matches_kbforge() {
+    use kbkit::focus::{field_values, matches, parse_query};
+    let g = golden("focus.json");
+    for case in g["parse"].as_array().unwrap() {
+        let q = case["q"].as_str().unwrap();
+        let (clean, cons) = parse_query(q);
+        assert_eq!(clean, case["clean"].as_str().unwrap(), "clean for {q:?}");
+        let specs: Vec<String> = cons.iter().map(|c| c.spec()).collect();
+        assert_eq!(specs, strs(&case["constraints"]), "constraints for {q:?}");
+    }
+    let meta = &g["meta"];
+    for (field, want) in g["field_values"].as_object().unwrap() {
+        assert_eq!(field_values(meta, field), strs(want), "field_values({field})");
+    }
+    for case in g["matches"].as_array().unwrap() {
+        let q = case["q"].as_str().unwrap();
+        let (_, cons) = parse_query(q);
+        let got = matches::<fn(&Value, &str) -> f64>(meta, &cons, None).unwrap();
+        assert_eq!(got, case["ok"].as_bool().unwrap(), "matches({q:?})");
+    }
+}
+
+#[test]
+fn date_extraction_matches_kbforge() {
+    use kbkit::dates::extract_date;
+    for case in golden("dates.json").as_array().unwrap() {
+        let text = case["text"].as_str().unwrap();
+        let got = extract_date(text);
+        let want = &case["out"];
+        if want[0].is_null() {
+            assert!(got.is_none(), "expected no date in {text:?}, got {got:?}");
+        } else {
+            let (iso, (s, e)) = got.unwrap_or_else(|| panic!("expected a date in {text:?}"));
+            assert_eq!(iso, want[0].as_str().unwrap(), "date in {text:?}");
+            let ws = want[1][0].as_u64().unwrap() as usize;
+            let we = want[1][1].as_u64().unwrap() as usize;
+            let by_chars = (text[..s].chars().count(), text[..e].chars().count());
+            assert_eq!(by_chars, (ws, we), "span in {text:?}");
+        }
+    }
+}
+
+#[test]
 fn ignore_rules_match_kbforge() {
     let g = golden("ignore.json");
     let td: PathBuf = std::env::temp_dir().join(format!("kbkit-ignore-golden-{}", std::process::id()));

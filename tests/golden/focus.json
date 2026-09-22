@@ -1,0 +1,165 @@
+{
+ "field_values": {
+  "aliases": [
+   "Alpha One"
+  ],
+  "missing": [],
+  "page": [
+   "1"
+  ],
+  "path": [
+   "protocols/STATE_BY_TOPIC.md",
+   "STATE_BY_TOPIC.md"
+  ],
+  "tags": [
+   "alpha",
+   "beta"
+  ]
+ },
+ "matches": [
+  {
+   "ok": true,
+   "q": "+tier=sentence"
+  },
+  {
+   "ok": true,
+   "q": "+tier=SENTENCE"
+  },
+  {
+   "ok": true,
+   "q": "+tier~sent"
+  },
+  {
+   "ok": true,
+   "q": "+path~protocols"
+  },
+  {
+   "ok": true,
+   "q": "+alpha"
+  },
+  {
+   "ok": true,
+   "q": "+termination"
+  },
+  {
+   "ok": false,
+   "q": "-termination"
+  },
+  {
+   "ok": true,
+   "q": "+aliases~one"
+  },
+  {
+   "ok": true,
+   "q": "+page=1"
+  },
+  {
+   "ok": false,
+   "q": "+missing=x"
+  },
+  {
+   "ok": true,
+   "q": "-missing=x"
+  },
+  {
+   "ok": false,
+   "q": "+tier=fixed"
+  },
+  {
+   "ok": false,
+   "q": "+Section=two -tags=beta"
+  }
+ ],
+ "meta": {
+  "aliases": {
+   "a": "Alpha One"
+  },
+  "display_name": "STATE_BY_TOPIC.md",
+  "page": 1,
+  "section": "Two",
+  "source_path": "protocols/STATE_BY_TOPIC.md",
+  "tags": [
+   "alpha",
+   "beta"
+  ],
+  "text": "the body mentions termination",
+  "tier": "sentence"
+ },
+ "parse": [
+  {
+   "clean": "what did the auditor say",
+   "constraints": [
+    "source_kind=book"
+   ],
+   "q": "+source_kind=book what did the auditor say"
+  },
+  {
+   "clean": "termination",
+   "constraints": [
+    "path~contracts/2019",
+    "-draft"
+   ],
+   "q": "+path~contracts/2019 termination -draft"
+  },
+  {
+   "clean": "signature page",
+   "constraints": [
+    "executed counterpart"
+   ],
+   "q": "+\"executed counterpart\" signature page"
+  },
+  {
+   "clean": "hollow controls",
+   "constraints": [
+    "tier=fixed",
+    "display_name~STATE"
+   ],
+   "q": "+tier=fixed +display_name~STATE hollow controls"
+  },
+  {
+   "clean": "plain question with no operators",
+   "constraints": [],
+   "q": "plain question with no operators"
+  },
+  {
+   "clean": "matter number",
+   "constraints": [
+    "1044-7"
+   ],
+   "q": "+1044-7 matter number"
+  },
+  {
+   "clean": "+42 the answer",
+   "constraints": [],
+   "q": "+42 the answer"
+  },
+  {
+   "clean": "locks",
+   "constraints": [
+    "-noise",
+    "~\"idle lock timeout\""
+   ],
+   "q": "-noise +~\"idle lock timeout\" locks"
+  },
+  {
+   "clean": "+field= broken +other~ also broken",
+   "constraints": [],
+   "q": "+field= broken +other~ also broken"
+  },
+  {
+   "clean": "spaced out",
+   "constraints": [
+    "a=b"
+   ],
+   "q": "  +a=b   spaced   out  "
+  },
+  {
+   "clean": "email text",
+   "constraints": [
+    "Section=Two",
+    "-Section=Three"
+   ],
+   "q": "email +Section=Two -Section=Three text"
+  }
+ ]
+}

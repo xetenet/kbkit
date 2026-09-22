@@ -66,6 +66,7 @@ Then read `WORKING_AGREEMENT.md`. It is short and it points at everything else.
 | `kb git rewind <tag> <file>..` | Restores files from a day tag and commits the restore. Never resets. |
 | `kb ingest [--embed-url URL] [--embed-model M] [--query-instruct S]` | Indexes the root directory into `.kb/`: ignore rules, reader, chunker, lexical index, and the dense index when an endpoint is given (also `KB_EMBED_URL`). Exits non-zero if any file was unreadable or any chunk failed to embed. |
 | `kb search "<query>" [-k N] [--json] [--full]` | Literal, lexical, and dense arms fused; relevance labeled; verbatim passages with document, section, tier, and per-arm ranks. |
+| `kb serve [--stdio] [--http HOST:PORT] [--embed-url URL] [--no-embed]` | The six read-only tools over MCP on stdio (default) and/or plain HTTP on a local port. The embedding endpoint defaults to the one recorded at ingest. |
 
 `--root <dir>` or `KB_ROOT` selects the record; the default is the current directory.
 
@@ -135,7 +136,7 @@ Why: the exit code is the contract. Hooks, schedulers, and models read nothing e
 
 kbforge is a 45,000-line Python appliance for verbatim retrieval over client corpora. Its ingestion and retrieval core was cherry-picked into kbkit as native Rust so the knowledge base can be searched without a second install. What was taken, what was left, and how the port was checked:
 
-**Reference, not reimplementation.** kbforge's Python runs on the build machine, so `tests/golden/make_golden.py` drives the original code over fixed inputs and records its outputs as JSON. `tests/golden.rs` runs the Rust port over the same inputs and compares: tokens exactly, BM25 scores and reciprocal-rank fusion to nine decimals, chunk boundaries and tiers exactly, block texts and section locators exactly, decoded bytes exactly, and every ignore decision with its causing rule and line. That is the independent reference the verifier protocol asks for. Eight golden suites, all passing.
+**Reference, not reimplementation.** kbforge's Python runs on the build machine, so `tests/golden/make_golden.py` drives the original code over fixed inputs and records its outputs as JSON. `tests/golden.rs` runs the Rust port over the same inputs and compares: tokens exactly, BM25 scores and reciprocal-rank fusion to nine decimals, chunk boundaries and tiers exactly, block texts and section locators exactly, decoded bytes exactly, the constraint grammar's parse and match results exactly, extracted dates and spans exactly, and every ignore decision with its causing rule and line. That is the independent reference the verifier protocol asks for. Ten golden suites, all passing. A composed check sits above them: `tests/golden/compare_service.py` builds the same corpus with kbforge's own pipeline, serves it with kbforge's own MCP service, and compares search order for five queries, coverage tiers, and the source list against `kb serve` over the same files. It matches. Its one finding during the port was the literal stage's two guards, a six-word minimum and no promotion when more than k chunks contain the phrase, which the port had left out and which are now shared by the CLI search and the service.
 
 **Left out on purpose.** PDF, EPUB, and email readers; the privilege quarantine; the signal extractors; the Merkle ingest log; the cross-encoder reranker; the MCP service. The record is Markdown and text, and each of those is a separate decision with its own weight. The `.kbignore` parser keeps the `[privilege]` section and fails closed on a malformed privilege rule, because that costs nothing and the rule may matter later.
 
@@ -196,6 +197,26 @@ Why: the report's NOT done section is the honest form of a partial result. An in
 What: a forty-line HTTP server on a random local port that answers `/v1/embeddings` with deterministic vectors, returns them in reversed order, rejects any input containing a poison marker with 400, and can be told to fail its first N requests with 503.
 Why: the dense path needs red runs that do not depend on a model being up. The selftest uses it to prove that batch order is restored, the poison chunk is isolated, the retry survives two 503s, a dense ingest reuses every vector on the second run, search reaches the right document, and a tampered vector file is refused.
 
+### `focus`
+
+What: the inline constraint grammar. `+field=value` exact, `+field~value` contains, `+term` anywhere in a chunk's fields or text, `-term` exclude, quoted phrases as one term, `+~"phrase"` topical when dense retrieval is on. Constraints are stripped from the text before it is embedded or ranked.
+Why: a constraint is a requirement, not a preference. A chunk that fails one is not retrievable, and the response reports how much of the corpus was set aside. Leaving operators in the embedded string puts instruction tokens into the query vector, which makes scoping cost accuracy on the very query it scopes.
+
+### `dates`
+
+What: the first calendar date stated in a chunk, in document order: ISO, numeric with a consistent separator, month-name first, day first. Real dates only, checked by the calendar. No relative dates, no bare years, nothing after a version-like word.
+Why: the timeline tool arranges chunks by a label the extractor derived, and a date that was guessed would read as history that changed between runs.
+
+### `service`
+
+What: the six read-only tools ported from kbforge's MCP service over the kbkit store: `kb_search`, `kb_get`, `kb_sources`, `kb_coverage`, `kb_fields`, `kb_timeline`. Every response carries a `notes` list built from a closed set of templates, each prefixed with its code, and every text field is a byte-for-byte chunk. Chunk ids are content-derived, so the service recomputes each id from its stored text at open and reports any chunk that no longer hashes to its own id as `integrity_verified: false`, with a note on every response that carries it.
+Why: this is the one surface reachable by text a model was handed by a document, so it composes nothing and interprets only where a reader can check the source. The notes are in band rather than on stderr because the reader is a model in another process. Divergences from kbforge: no snapshots or Merkle log, so the snapshot id is the hash of the document table and the ingest report supplies the offered-versus-indexed counts; no email lane, so every timeline date comes from the chunk's text; no privilege statuses, so verification reports `not_recorded` for the whole corpus rather than pretending.
+
+### `mcp` and `httpapi`, on `httpsrv`
+
+What: `kb serve --stdio` speaks MCP over newline-delimited JSON-RPC on stdin and stdout for Claude Code and any MCP client: initialize, tools list, tools call, ping. `kb serve --http 127.0.0.1:7378` exposes the same six tools to models that speak plain HTTP: `GET /health`, `GET /tools`, `POST /tools/<name>` with a JSON body of arguments. Both can run at once. `httpsrv` is the forty-line request reader and responder both the API and the fake embedding server share.
+Why: local models and agent runtimes do not all speak MCP, and two transports over one tool table costs less than a second tool table. Every tool is annotated read-only, and the control behind the annotation is that no write path exists in the service module.
+
 Measured on this machine, debug build, lexical only: five documents totaling 1.1 MB, 491 chunks, 4 seconds. Dense against Qwen3-Embedding-0.6B f16 in llama.cpp: 491 chunks at dim 1024 in 5 minutes 47 seconds; the re-run reused all 491 in 0.4 seconds.
 
 ## Not built yet
@@ -208,7 +229,7 @@ These are on the plan and are not in the binary. Nothing in the record claims ot
 - **Registrar.** `kb registrar run [--deep]` producing the harvest bundle, calling a local model, validating every proposal with lint before applying, writing rejects to a directory the apply step cannot read, ending every report with NOT checked this run.
 - **Migrate.** `kb migrate freeze` and `kb migrate sample` for reorganizing an existing chronological log with a frozen original and a tool-written miss count.
 - **Doctor.** `kb doctor` checking git, the model runtime, model files by hash, disk, RAM, and the harness before install.
-- **Retrieval extras.** The engine above covers ingestion, lexical and dense search, fusion, and the floor. Not ported from kbforge: the cross-encoder reranker, the Merkle ingest log, PDF and EPUB and email readers, the privilege quarantine, and floor calibration tooling with a fixture. `kb doctor` will report the embedding endpoint and model by hash when it exists.
+- **Retrieval extras.** The engine covers ingestion, lexical and dense search, fusion, the floor, and the six-tool access point over MCP and HTTP. Not ported from kbforge: the cross-encoder reranker, the Merkle ingest log, PDF and EPUB and email readers, the privilege quarantine, the topical constraint's calibrated threshold, and floor calibration tooling with a fixture. `kb doctor` will report the embedding endpoint and model by hash when it exists.
 - **Models and minimum spec.** An embedding model and a small instruct model, pinned by file hash after a bench on real corpus. Until that bench runs the spec line is UNVERIFIED and the manifest carries no model entries.
 - **Packaging and the downloads list.** A notarized macOS dmg, a Windows zip, a Linux tarball, each hashed, plus this README and the source-manifest hash, all reachable from one downloads page.
 

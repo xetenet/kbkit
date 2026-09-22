@@ -1,0 +1,83 @@
+[
+ {
+  "out": [
+   "2026-07-30",
+   [
+    10,
+    20
+   ]
+  ],
+  "text": "Signed on 2026-07-30 and countersigned 2026-08-01."
+ },
+ {
+  "out": [
+   "2019-12-03",
+   [
+    49,
+    59
+   ]
+  ],
+  "text": "version 2.3.2019 was released; the meeting is on 12/03/2019 at noon"
+ },
+ {
+  "out": [
+   "2021-03-05",
+   [
+    0,
+    15
+   ]
+  ],
+  "text": "March 5th, 2021 then 5 March 2021 and 05-03-2021"
+ },
+ {
+  "out": [
+   "2026-06-30",
+   [
+    21,
+    33
+   ]
+  ],
+  "text": "Invoice 1044-7 dated 30 June 2026."
+ },
+ {
+  "out": [
+   null,
+   null
+  ],
+  "text": "no dates here, just v1.2.3 and 2026 alone"
+ },
+ {
+  "out": [
+   "2020-02-29",
+   [
+    36,
+    48
+   ]
+  ],
+  "text": "February 30, 2020 is not a date but Feb 29, 2020 is"
+ },
+ {
+  "out": [
+   "2020-02-03",
+   [
+    56,
+    64
+   ]
+  ],
+  "text": "range 2019-01-01-2019-12-31 should not match the first; 2020-2-3 should"
+ },
+ {
+  "out": [
+   null,
+   null
+  ],
+  "text": "x2026-01-01y not a date; 2026-01-01.5 not a date"
+ },
+ {
+  "out": [
+   null,
+   null
+  ],
+  "text": ""
+ }
+]
