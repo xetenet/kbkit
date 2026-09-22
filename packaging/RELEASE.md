@@ -17,14 +17,14 @@ Builds the Windows binary with the pinned toolchain, builds the Linux binary ins
 
 ## macOS, on an Apple silicon Mac with the Xcode command-line tools
 
-One-time: a Developer ID Application certificate (an Apple Development certificate signs nothing that leaves the machine) and a notary credential, either a notarytool keychain profile from `xcrun notarytool store-credentials <profile> --apple-id <id> --team-id <team> --password <app-specific-password>`, or an App Store Connect API key, which the script takes as `NOTARY_KEY` (the `.p8` path), `NOTARY_KEY_ID`, and `NOTARY_ISSUER`.
+One-time: a Developer ID Application certificate and a Developer ID Installer certificate (an Apple Development certificate signs nothing that leaves the machine; the installer certificate signs the package inside the dmg) and a notary credential, either a notarytool keychain profile from `xcrun notarytool store-credentials <profile> --apple-id <id> --team-id <team> --password <app-specific-password>`, or an App Store Connect API key, which the script takes as `NOTARY_KEY` (the `.p8` path), `NOTARY_KEY_ID`, and `NOTARY_ISSUER`.
 
 Over ssh the login keychain is locked and `security find-identity` shows only what needs no window server, so the Developer ID certificate is invisible there even when it is installed. Either run in a Terminal at the Mac, or keep the certificate in a dedicated build keychain and pass it as `SIGN_KEYCHAIN`, with its password in a file named by `SIGN_KEYCHAIN_PASSWORD_FILE`; the script unlocks it, puts it on the search list for the run, and restores the list on exit. The script refuses to start unless the identity is visible.
 
 Then:
 
 1. Check out the same release commit, clean, with the tag present. When the Mac has no access to the repository, carry it over as a bundle: `git bundle create kbkit.bundle v<version>` on the build machine includes the tag, and `git clone kbkit.bundle` on the Mac keeps it.
-2. Copy `packaging/dist/<version>/` from the Windows build machine into the checkout. The script refuses to run without its `SHA256SUMS`, verifies the copied Windows and Linux artifacts against it, and checks that the Windows build's tag and source-manifest hash equal the ones computed on the Mac, which proves both machines built the same commit.
+2. Copy `packaging/dist/<version>/` from the Windows build machine into the checkout. A user must be logged in at the Mac, because Finder lays out the dmg window; the script refuses to run without Finder. The script refuses to run without its `SHA256SUMS`, verifies the copied Windows and Linux artifacts against it, and checks that the Windows build's tag and source-manifest hash equal the ones computed on the Mac, which proves both machines built the same commit.
 3. Run:
 
 ```
@@ -39,7 +39,11 @@ SIGN_IDENTITY="Developer ID Application: <name> (<TEAMID>)" SIGN_KEYCHAIN=~/sign
 
 Notarization uploads the dmg to Apple and leaves a submission against the account; everything before it is local.
 
-The script builds with the pinned toolchain, signs the binary with the hardened runtime and a timestamp, verifies the signature, builds the dmg with an `install.sh` that refuses an unwritable destination instead of failing on a permission error, signs the dmg, submits it for notarization and waits, staples the ticket, validates the staple, runs Gatekeeper's assessment, replaces the dmg's line in `SHA256SUMS`, and regenerates the downloads page with all three artifacts. Nothing else is done by hand.
+The script builds with the pinned toolchain, signs the binary with the hardened runtime and a timestamp, builds `Install kbkit.pkg` from it with `pkgbuild` (identifier `com.xetenet.kbkit`, installs `/usr/local/bin/kb` and `/usr/local/share/doc/kbkit/`), signs the package with the installer identity (`INSTALLER_IDENTITY`, derived from `SIGN_IDENTITY` when unset), notarizes and staples the package, lays the dmg window out through Finder (600 by 400, the package pinned under the arrow, `packaging/dmg/dmg-background.png` behind it), compresses the image, signs the dmg, notarizes and staples it, runs Gatekeeper's assessment on both, replaces the dmg's line in `SHA256SUMS`, and regenerates the downloads page with all three artifacts. Two notarization submissions per release: the package, so it verifies when copied out of the image, and the dmg. Nothing else is done by hand.
+
+To change the window picture, edit `packaging/dmg/make_background.swift` and run `swift packaging/dmg/make_background.swift packaging/dmg/dmg-background.png <fonts-dir>` on a Mac, where the fonts directory holds `SourceSerif4-Variable.ttf` and `Inter-Variable.ttf`. The picture is 1200 by 800 at 144 dpi, which Finder places as the 600 by 400 window.
+
+Uninstall: `sudo rm /usr/local/bin/kb`, `sudo rm -r /usr/local/share/doc/kbkit`, `sudo pkgutil --forget com.xetenet.kbkit`.
 
 4. Copy the merged `packaging/dist/<version>/` to wherever the downloads page is served; the page links each artifact by name in the same directory.
 

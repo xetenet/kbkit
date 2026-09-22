@@ -133,7 +133,7 @@ pub fn print_verify(r: &VerifyReport) {
 
 pub fn source_tree(dir: &Path) -> Result<Manifest> {
     let mut m = Manifest { kbkit_version: env!("CARGO_PKG_VERSION").to_string(), generated_at: String::new(), files: BTreeMap::new() };
-    for top in ["Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "LICENSE", "README.md", "packaging/release.sh", "packaging/release-linux.sh", "packaging/release-macos.sh", "packaging/downloads.py", "packaging/RELEASE.md"] {
+    for top in ["Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "LICENSE", "README.md", "packaging/release.sh", "packaging/release-linux.sh", "packaging/release-macos.sh", "packaging/downloads.py", "packaging/RELEASE.md", "packaging/dmg/make_background.swift", "packaging/dmg/dmg-background.png"] {
         let p = dir.join(top);
         if p.exists() {
             m.files.insert(top.to_string(), sha256_path(&p)?);

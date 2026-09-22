@@ -34,7 +34,7 @@ Requirements: git on PATH. Nothing else. The only network use is the endpoints y
 
 `MANIFEST.json` in the record lists the SHA-256 of every rule document and hook as installed. `kb verify` recomputes them and reports any file that changed. The manifest's own hash is printed at install and written into `STATE_BY_TOPIC.md` topic C, so the record carries a dated statement of what its rules were.
 
-For the source tree, `kb manifest source --dir <checkout>` prints a manifest over `src/`, `templates/`, `tests/` (including the golden fixtures and their generator), `Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml`, `LICENSE`, this README, and the five files under `packaging/` (the three release scripts, the downloads page generator, and the runbook), and prints that manifest's hash to stderr. A release lists that hash. A checkout whose source-manifest hash matches is the code described here, complete.
+For the source tree, `kb manifest source --dir <checkout>` prints a manifest over `src/`, `templates/`, `tests/` (including the golden fixtures and their generator), `Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml`, `LICENSE`, this README, and the seven files under `packaging/` (the three release scripts, the downloads page generator, the runbook, and the dmg window picture with its generator), and prints that manifest's hash to stderr. A release lists that hash. A checkout whose source-manifest hash matches is the code described here, complete.
 
 ## Quick start
 
@@ -270,12 +270,11 @@ Why: a cross-encoder reads the query and the passage together, which is the one 
 
 ### `packaging`
 
-What: the release scripts and runbook in `packaging/`, described in `packaging/RELEASE.md`. The source manifest covers them.
-Why: the source manifest is the identity; the artifacts are derived, and the page lists the dmg as not built until the Mac step runs rather than omitting it.
+What: the release scripts and runbook in `packaging/`, described in `packaging/RELEASE.md`. The source manifest covers them. The macOS artifact is a dmg whose window holds one signed, notarized installer package that puts `kb` in `/usr/local/bin` and this README under `/usr/local/share/doc/kbkit/`; the window's background is drawn by `packaging/dmg/make_background.swift` and committed as a picture.
+Why: the source manifest is the identity; the artifacts are derived, and the page lists the dmg as not built until the Mac step runs rather than omitting it. A command-line tool has no Applications folder to be dragged into, and a script inside a disk image is refused by Gatekeeper; an installer package is the one form of install that is both a single gesture and signed end to end.
 
 ## Not built yet
 
-- The macOS dmg itself: the script is written and documented in `packaging/RELEASE.md`; it needs an Apple silicon Mac with the signing identity and a notary profile.
 - Floor calibration tooling: see `floor` above.
 - PDF, EPUB, and email readers, the privilege quarantine, and the signal extractors other than dates: see the engine section.
 - The registrar's reading half: see `registrar` above.
