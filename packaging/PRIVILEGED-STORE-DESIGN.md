@@ -23,3 +23,33 @@ Captured 2026-09-22 from the owner's requirements while 0.1.4 was being cut. Not
 - Once unlocked, passages go to the model and to the embedding endpoint like any other. Clearance protects the store at rest and from other processes, not from the model the user opened it for.
 - The plaintext of a privileged document still exists wherever it originally lived.
 - A logged disclosure is a record, not a prevention.
+
+## Added 2026-09-22, later the same day
+
+### Marks are checked three ways (0.1.5)
+
+- The path mark in `.kbignore` stays the declaration. The ingest report names every file skipped for it.
+- Content as a second opinion: privilege-shaped headers and identifiers put an unmarked file on a review list; `--quarantine-suspects` holds those out of the index until a person decides.
+- A separate small classifier model, pinned by name and hash, asked one fixed question per document at temperature zero. It may only escalate a document to the review list; it can never clear a human mark, because the text it reads is the attacker's text. Agreements and escalations go in the Merkle log with the model id.
+- Sampled human verdicts over the index, reusing `migrate sample` and `verdict`, give a dated miss count per checker.
+
+### Every guard has a switch, and off is never silent (0.1.5)
+
+- `kbkit.toml` at the root, `[guards]` table, every guard on by default, one line to turn one off. Per-run flags remain for one-offs.
+- Every ingest report and every `kb serve` start prints the guard set; the Merkle log records its hash per ingest; the file is manifest-tracked so a change is drift until accepted and dated.
+- Two are not switches: the secrets scan on record commits, and the registrar's refusal to write `§0` or `ATTENTION.md`.
+- The settings table states what each switch frees. Only the privilege audit model frees anything measurable, so kb launches that server itself for the duration of the pass and terminates it after, confirming the process is gone; off means never launched. `kb doctor` lists any model process kb started that is still resident; `kb models stop` ends them. The same launcher can start and stop the embedder around an ingest.
+
+### Delegation: the user's model as the user's hands (0.2)
+
+- `kb serve --operator` exposes an operator tool set over MCP: set a guard, set the root, ingest, run the audit, start or stop a model, read the report. Same code paths as the CLI. Plain `kb serve` stays read-only.
+- Authority is inherited from the user who started the serve; a model never has a role of its own.
+- Every operator action is logged with the user id, the client name the model announced, the action, and the settings hash before and after.
+- Human-only, answered with "ask the owner": forcing `init` over a foreign repository, discarding uncommitted work, notarizing or publishing, deleting a key slot, and the two non-switch guards.
+
+### The lock in the other direction (0.2)
+
+- A per-user delegation policy names which operator tools that user's agents may call, from everything down to read-only. An admin sets it for anyone; a user can tighten their own.
+- The policy changes only at the keyboard, by a command a person runs with the passphrase prompt. It is not in the operator tool set, so an agent can tighten but never loosen its own leash.
+- Policy changes are logged under the person who made them; `kb doctor` shows the effective policy per user; a forbidden call gets a refusal that names the policy.
+- Defaults: operator mode off unless asked for; guard changes locked even in operator mode until the owner loosens that in one logged line.
