@@ -85,6 +85,7 @@ pub fn note(code: &str, args: &[&dyn std::fmt::Display]) -> String {
 }
 
 pub struct KnowledgeServer {
+    specs: Vec<(String, String, Value)>,
     pub name: String,
     pub snapshot: String,
     store_dir: String,
@@ -171,7 +172,8 @@ impl KnowledgeServer {
         let floor = Floor::load(&store.floor_path())?;
         let log_head = MerkleLog::open(&store.dir.join(LOG_FILE)).ok().filter(|l| l.size() > 0).map(|l| (l.size(), l.root()));
         let name = format!("kbkit:{}", root.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "record".into()));
-        Ok(KnowledgeServer {
+        let mut me = KnowledgeServer {
+            specs: Vec::new(),
             name,
             snapshot,
             store_dir: display_path(&store.dir),
@@ -190,7 +192,9 @@ impl KnowledgeServer {
             floor,
             ingest_report: store.load_report(),
             log_head,
-        })
+        };
+        me.specs = me.build_tool_specs();
+        Ok(me)
     }
 
     fn dense_enabled(&self) -> bool {
@@ -350,7 +354,7 @@ impl KnowledgeServer {
         if k <= 0 {
             bail!("k must be positive, got {k}");
         }
-        let mut notes = vec![note("verbatim", &[])];
+        let mut notes = vec![note("verbatim", &[]), note("corpus_values", &[])];
         let asked = k as usize;
         let k = if asked > MAX_K {
             notes.push(note("k_clamped", &[&asked, &MAX_K]));
@@ -665,7 +669,7 @@ impl KnowledgeServer {
             bail!("no chunk {:?} in snapshot {}; chunk ids are returned by kb_search as 'chunk_id', they are not document ids or page numbers", echo(id), self.snapshot);
         }
         let mut out = self.render(id, None, None, None).unwrap();
-        let mut notes = vec![note("verbatim", &[])];
+        let mut notes = vec![note("verbatim", &[]), note("corpus_values", &[])];
         let rc = self.refcount.get(id).copied().unwrap_or(0);
         if rc > 1 {
             notes.push(note("shared_text", &[&rc]));
@@ -697,7 +701,7 @@ impl KnowledgeServer {
         if k <= 0 {
             bail!("k must be positive, got {k}");
         }
-        let mut notes = vec![note("verbatim", &[])];
+        let mut notes = vec![note("verbatim", &[]), note("corpus_values", &[])];
         let asked = k as usize;
         let k = if asked > MAX_K {
             notes.push(note("k_clamped", &[&asked, &MAX_K]));
@@ -742,6 +746,10 @@ impl KnowledgeServer {
     }
 
     pub fn tool_specs(&self) -> Vec<(String, String, Value)> {
+        self.specs.clone()
+    }
+
+    fn build_tool_specs(&self) -> Vec<(String, String, Value)> {
         let fields = self.kb_fields();
         let list: Vec<Value> = fields["fields"].as_array().cloned().unwrap_or_default();
         let names = if list.is_empty() { "(none recorded)".to_string() } else { list.iter().filter_map(|f| f["field"].as_str()).collect::<Vec<_>>().join(", ") };

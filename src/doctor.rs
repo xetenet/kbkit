@@ -24,6 +24,7 @@ pub struct Opts {
     pub embed_url: Option<String>,
     pub rerank_url: Option<String>,
     pub settings: Option<std::path::PathBuf>,
+    pub allow_remote_endpoints: bool,
 }
 
 fn line(out: &mut Vec<Line>, check: &str, status: &str, detail: impl Into<String>) {
@@ -94,6 +95,33 @@ pub fn run(root: &Root, o: &Opts) -> Result<(Vec<Line>, bool)> {
     }
     let store = Store::at(&root.dir);
     if store.exists() {
+        match store.load_docs() {
+            Ok(docs) => {
+                let mut changed = 0usize;
+                let mut missing = 0usize;
+                for (rel, d) in &docs {
+                    let p = Path::new(rel);
+                    if p.is_absolute() || p.components().any(|c| matches!(c, std::path::Component::ParentDir)) {
+                        changed += 1;
+                        continue;
+                    }
+                    match std::fs::read(root.dir.join(rel)) {
+                        Ok(b) if crate::kbtypes::digest_bytes(&b) == d.hash => {}
+                        Ok(_) => changed += 1,
+                        Err(_) => missing += 1,
+                    }
+                }
+                if changed == 0 && missing == 0 {
+                    line(&mut out, "store.sources", "OK", format!("{} document(s) still match the hashes recorded at ingest", docs.len()));
+                } else {
+                    line(&mut out, "store.sources", "DRIFT", format!("{changed} changed and {missing} missing of {} document(s); the store no longer describes these files: run kb ingest, and never serve a store you did not build", docs.len()));
+                }
+            }
+            Err(e) => {
+                line(&mut out, "store.sources", "FAIL", e.to_string());
+                fail = true;
+            }
+        }
         match store.load_chunks() {
             Err(e) => {
                 line(&mut out, "store.chunks", "FAIL", e.to_string());
@@ -164,6 +192,10 @@ pub fn run(root: &Root, o: &Opts) -> Result<(Vec<Line>, bool)> {
             Default::default()
         }
     };
+    if let Err(e) = crate::netclient::require_local(&[o.embed_url.clone().or(config.embed_url.clone()).as_deref(), o.rerank_url.clone().or(config.rerank_url.clone()).as_deref()], o.allow_remote_endpoints) {
+        line(&mut out, "endpoints", "FAIL", e);
+        fail = true;
+    }
     match o.embed_url.clone().or(config.embed_url.clone()) {
         Some(url) => {
             let e = Embedder::new(&url, config.embed_model.as_deref().unwrap_or(DEFAULT_MODEL), &config.query_instruct).for_queries();

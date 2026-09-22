@@ -7,6 +7,7 @@ use std::sync::OnceLock;
 use std::time::Duration;
 
 use crate::lint;
+use crate::netclient;
 use crate::paths::{atomic_write, lf, now_utc, to_slash, today, Root, FILE_PROJECT, STATE_FILES};
 use crate::reader::can_handle_text;
 use crate::secrets;
@@ -16,6 +17,7 @@ pub const REPORTS_DIR: &str = "registrar/reports";
 pub const REJECTED_DIR: &str = "registrar/rejected";
 pub const MAX_HARVEST_BYTES: usize = 160 * 1024;
 pub const MAX_PROPOSALS: usize = 40;
+pub const MAX_PROPOSALS_BYTES: usize = 1024 * 1024;
 
 pub struct Opts {
     pub deep: bool,
@@ -47,8 +49,12 @@ fn stamp() -> String {
 }
 
 pub fn harvest(dirs: &[PathBuf], window_hours: f64) -> Harvest {
-    let cutoff = std::time::SystemTime::now() - Duration::from_secs_f64(window_hours * 3600.0);
     let mut h = Harvest { text: String::new(), files: 0, skipped: 0, secret_lines: 0, truncated: false, errors: vec![] };
+    if !(window_hours.is_finite() && window_hours > 0.0 && window_hours <= 24.0 * 3660.0) {
+        h.errors.push(format!("window of {window_hours} hours is not usable; it must be a positive number of hours up to ten years"));
+        return h;
+    }
+    let cutoff = std::time::SystemTime::now() - Duration::from_secs_f64(window_hours * 3600.0);
     for d in dirs {
         if !d.is_dir() {
             h.errors.push(format!("{} is not a directory", d.display()));
@@ -78,10 +84,9 @@ pub fn harvest(dirs: &[PathBuf], window_hours: f64) -> Harvest {
             }
             h.files += 1;
             let body = String::from_utf8_lossy(&raw);
-            let hits: std::collections::HashSet<usize> = secrets::scan(&body).into_iter().map(|x| x.line).collect();
-            h.secret_lines += hits.len();
-            let kept: Vec<&str> = body.lines().enumerate().filter(|(i, _)| !hits.contains(&(i + 1))).map(|(_, l)| l).collect();
-            let piece = format!("\n\n===== {} =====\n{}", to_slash(entry.path()), kept.join("\n"));
+            let (kept, dropped) = secrets::withhold(&body);
+            h.secret_lines += dropped;
+            let piece = format!("\n\n===== {} =====\n{}", to_slash(entry.path()), kept);
             if h.text.len() + piece.len() > MAX_HARVEST_BYTES {
                 let room = MAX_HARVEST_BYTES.saturating_sub(h.text.len());
                 let mut cut = room;
@@ -99,13 +104,13 @@ pub fn harvest(dirs: &[PathBuf], window_hours: f64) -> Harvest {
 }
 
 fn ask_model(url: &str, model: &str, system: &str, user: &str) -> Result<Vec<Value>> {
-    let agent = ureq::AgentBuilder::new().timeout(Duration::from_secs(600)).build();
+    let agent = netclient::agent(600);
     let resp = agent
         .post(&format!("{}/v1/chat/completions", url.trim_end_matches('/')))
         .set("Content-Type", "application/json")
         .send_json(json!({ "model": model, "temperature": 0, "messages": [{ "role": "system", "content": system }, { "role": "user", "content": user }] }))
         .map_err(|e| anyhow::anyhow!("model endpoint: {}", e.to_string().chars().take(160).collect::<String>()))?;
-    let body: Value = resp.into_json().context("model response is not JSON")?;
+    let body: Value = netclient::json_body(resp).map_err(|e| anyhow::anyhow!("model {e}"))?;
     let content = body["choices"][0]["message"]["content"].as_str().unwrap_or("").to_string();
     let start = content.find('[').context("model reply contains no JSON array")?;
     let end = content[start..].rfind(']').map(|e| start + e).context("model reply contains no closing bracket")?;
@@ -161,7 +166,11 @@ pub fn run(root: &Root, o: &Opts) -> Result<RunOutcome> {
                         let arr: Vec<Value> = arr.into_iter().take(MAX_PROPOSALS).collect();
                         proposals = arr.len();
                         let pp = root.path(REGISTRAR_DIR).join(format!("proposals-{}.json", stamp()));
-                        atomic_write(&pp, &serde_json::to_vec_pretty(&json!({ "generated": now_utc(), "model": o.model, "proposals": arr }))?)?;
+                        let body = serde_json::to_vec_pretty(&json!({ "generated": now_utc(), "model": o.model, "proposals": arr }))?;
+                        if body.len() > MAX_PROPOSALS_BYTES {
+                            bail!("the model's reply is {} bytes; a proposals file is capped at {MAX_PROPOSALS_BYTES} bytes and nothing was written", body.len());
+                        }
+                        atomic_write(&pp, &body)?;
                         lines.push(format!("- {proposals} proposal(s) written to {}; apply with `kb registrar apply {}`.", to_slash(&pp), to_slash(&pp)));
                         proposals_path = Some(pp);
                     }
@@ -225,7 +234,7 @@ pub fn apply(root: &Root, proposals: &Path) -> Result<ApplyOutcome> {
         let file = p["file"].as_str().unwrap_or("");
         let after = p["after"].as_str().unwrap_or("");
         let bullet = p["bullet"].as_str().unwrap_or("").trim().to_string();
-        let label = format!("{file}: {}", bullet.chars().take(60).collect::<String>());
+        let label = format!("{file}: {bullet}");
         let reason = (|| -> Result<()> {
             if !STATE_FILES.contains(&file) {
                 bail!("file must be one of the four state files");

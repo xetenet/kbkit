@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use crate::bm25::TOKENISER_VERSION;
 use crate::chunk::{CHUNK_MAX, CHUNK_MIN, CHUNK_TARGET};
-use crate::paths::atomic_write;
+use crate::paths::{atomic_write_like, private_perms};
 use crate::vindex::config_hash;
 
 pub const STORE_DIR: &str = ".kb";
@@ -38,6 +38,8 @@ pub struct DocRec {
     pub display_name: String,
     pub chunk_ids: Vec<String>,
     pub warnings: Vec<String>,
+    #[serde(default)]
+    pub withheld_lines: usize,
     pub ingested: String,
 }
 
@@ -96,6 +98,11 @@ impl Store {
 
     pub fn ensure(&self) -> Result<()> {
         fs::create_dir_all(&self.dir)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&self.dir, fs::Permissions::from_mode(0o700))?;
+        }
         Ok(())
     }
 
@@ -108,7 +115,7 @@ impl Store {
     }
 
     pub fn write_json<T: Serialize>(&self, name: &str, value: &T) -> Result<()> {
-        atomic_write(&self.dir.join(name), &serde_json::to_vec(value)?)
+        atomic_write_like(&self.dir.join(name), &serde_json::to_vec(value)?, private_perms())
     }
 
     pub fn load_chunks(&self) -> Result<BTreeMap<String, ChunkRec>> {

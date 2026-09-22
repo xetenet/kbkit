@@ -270,7 +270,13 @@ impl IgnoreRules {
             true
         });
         for entry in walker {
-            let entry = entry?;
+            let entry = match entry {
+                Ok(e) => e,
+                Err(e) => {
+                    me.scope_problems.push(format!("{}: {e} (skipped)", e.path().map(to_slash).unwrap_or_default()));
+                    continue;
+                }
+            };
             if entry.file_type().is_file() && entry.file_name() == IGNORE_FILENAME {
                 found.push(entry.path().to_path_buf());
             }
@@ -321,6 +327,7 @@ impl IgnoreRules {
 
     fn matching<'a>(&'a self, rel: &str, is_dir: bool, privilege_only: bool) -> Option<&'a Rule> {
         let mut best = None;
+        let mut protected = false;
         for r in &self.rules {
             if privilege_only && r.kind != PRIVILEGE {
                 continue;
@@ -338,6 +345,14 @@ impl IgnoreRules {
                 continue;
             }
             if r.regex.is_match(sub) {
+                if r.negate && !r.base.is_empty() && protected {
+                    continue;
+                }
+                if r.negate {
+                    protected = false;
+                } else if r.file == BUILTIN_RULE_FILE || r.kind == PRIVILEGE {
+                    protected = true;
+                }
                 best = Some(r);
             }
         }

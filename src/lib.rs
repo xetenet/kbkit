@@ -22,6 +22,7 @@ pub mod manifest;
 pub mod mcp;
 pub mod migrate;
 pub mod mlog;
+pub mod netclient;
 pub mod paths;
 pub mod reader;
 pub mod registrar;

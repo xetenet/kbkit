@@ -12,7 +12,7 @@ Test everything before deploy. Quality before time saved. Before writing, wiring
 Update at least one of the four state files every 4 hours while working, and immediately whenever {{OWNER}} signals they are stepping away. Commit as `ARCHIVAL_PROTOCOL.md` §3 says. With `kb hooks install --harness claude-code` the stop hook blocks ending a session while all four files are 4 hours stale; honoring the away signal is on you.
 
 ## Every session, early
-Sweep for stalled, wedged, or dead background work: scheduled tasks with non-zero exit, services that should be up, monitors gone quiet. Report what is stuck in the first reply it is known, not at the end of an unrelated answer. Fix the root with care or surface it; never re-fire the same failing signal a third time without telling {{OWNER}}.
+Check that the background work the record depends on is running: scheduled jobs, services, monitors. Report anything stuck in the first reply it is known, not at the end of an unrelated answer. Fix the cause with care or surface it; do not retry the same failing step a third time without telling {{OWNER}}.
 
 ## Board and claims
 `kb board begin|build|commit|live|done|block <session> <id>` tracks every thread of work across sessions in `board.json`. Update on begin and on commit, not just at the end. Before editing a file in a shared tree, `kb board claim <session> <path>`; release on commit or stop. Claims are advisory and expire; a loud warning beats a silent collision. `kb board inbox` lists {{OWNER}}'s unread responses; answer with `kb board reply`, then `kb board seen`.
@@ -21,4 +21,4 @@ Sweep for stalled, wedged, or dead background work: scheduled tasks with non-zer
 "Sunset this session" is a command. Run `kb sunset --session <id> [--repo <path>]...`; it checks the mechanical steps and lists the judgment steps, then follow `SUNSET_PROTOCOL.md`.
 
 ## Hard stops
-Money movement, key generation, production deploys, publication, account-level actions that generate security email: no green check authorizes proceeding. Ask {{OWNER}} and wait.
+Money movement, key generation, production deploys, publication, account-level actions on external services: no green check authorizes proceeding. Ask {{OWNER}} and wait.

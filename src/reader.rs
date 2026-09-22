@@ -7,6 +7,7 @@ pub const MIN_PROSE_WORDS: usize = 40;
 pub const BLOCK_PROSE_MIN_WORDS: usize = 12;
 pub const MIN_SENTENCE_DENSITY: f64 = 0.01;
 pub const MAX_WORDS_PER_SENTENCE: f64 = 80.0;
+pub const MAX_PAGES: usize = 10_000;
 
 const BINARY_MAGIC: &[&[u8]] = &[
     b"%PDF", b"PK\x03\x04", b"\x7fELF", b"MZ", b"\x89PNG", b"GIF8", b"\xff\xd8\xff",
@@ -219,6 +220,9 @@ pub fn parse_text_bytes(raw: &[u8]) -> Result<(Vec<Block>, ParseStats), String> 
     let text = decode(raw);
     if looks_like_html(&text) {
         return Ok(blocks_from_pages(&[strip_html(&text)], "html"));
+    }
+    if text.matches('\x0c').count() >= MAX_PAGES {
+        return Err(format!("more than {MAX_PAGES} form-feed pages; not a document"));
     }
     let pages: Vec<String> = text.split('\x0c').map(|s| s.to_string()).collect();
     Ok(blocks_from_pages(&pages, "text"))

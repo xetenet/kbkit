@@ -2,8 +2,11 @@ use serde_json::{json, Value};
 use std::fmt;
 use std::time::Duration;
 
+use crate::netclient;
+
 pub const BATCH: usize = 32;
 pub const DEFAULT_MODEL: &str = "qwen3-embed";
+pub const MAX_DIM: usize = 16384;
 pub const INGEST_ATTEMPTS: u32 = 6;
 pub const QUERY_ATTEMPTS: u32 = 1;
 
@@ -42,13 +45,13 @@ impl Embedder {
             query_instruct: query_instruct.to_string(),
             attempts: INGEST_ATTEMPTS,
             retry_base_secs: 5,
-            agent: ureq::AgentBuilder::new().timeout(Duration::from_secs(600)).build(),
+            agent: netclient::agent(600),
         }
     }
 
     pub fn for_queries(mut self) -> Self {
         self.attempts = QUERY_ATTEMPTS;
-        self.agent = ureq::AgentBuilder::new().timeout(Duration::from_secs(60)).build();
+        self.agent = netclient::agent(60);
         self
     }
 
@@ -75,6 +78,12 @@ impl Embedder {
         if data.len() != n {
             return Err(EmbedError::Endpoint(format!("returned {} vectors for {n} inputs", data.len())));
         }
+        if data.iter().enumerate().any(|(i, (idx, _))| *idx != i) {
+            return Err(EmbedError::Endpoint("returned indices are not exactly 0..n; vectors cannot be matched to inputs".into()));
+        }
+        if let Some(big) = data.iter().map(|(_, v)| v.len()).find(|d| *d > MAX_DIM) {
+            return Err(EmbedError::Endpoint(format!("vector of {big} dimensions exceeds the {MAX_DIM} cap")));
+        }
         Ok(data.into_iter().map(|(_, v)| v).collect())
     }
 
@@ -85,7 +94,7 @@ impl Embedder {
             let resp = self.agent.post(&format!("{}/v1/embeddings", self.url)).set("Content-Type", "application/json").send_json(payload.clone());
             match resp {
                 Ok(r) => {
-                    let body: Value = r.into_json().map_err(|e| EmbedError::Endpoint(format!("response is not JSON: {e}")))?;
+                    let body: Value = netclient::json_body(r).map_err(EmbedError::Endpoint)?;
                     return Self::parse(body, window.len());
                 }
                 Err(ureq::Error::Status(code, _)) if matches!(code, 400 | 413 | 422) => return Err(EmbedError::Rejected(code)),

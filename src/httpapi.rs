@@ -1,4 +1,4 @@
-use anyhow::{Context, Result};
+use anyhow::{bail, Context, Result};
 use serde_json::{json, Value};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::sync::atomic::AtomicBool;
@@ -15,6 +15,12 @@ fn handle(server: &KnowledgeServer, bound: &SocketAddr, stream: &mut TcpStream) 
     };
     if !host_is_local(req.host.as_deref(), bound) {
         return respond_json(stream, "421 Misdirected Request", &json!({ "error": "Host must be localhost or the bound address" }));
+    }
+    if req.origin {
+        return respond_json(stream, "403 Forbidden", &json!({ "error": "requests carrying a browser Origin are refused; this API is for local programs" }));
+    }
+    if req.method == "POST" && !req.content_type.as_deref().map(|c| c.starts_with("application/json")).unwrap_or(false) {
+        return respond_json(stream, "415 Unsupported Media Type", &json!({ "error": "POST needs Content-Type: application/json" }));
     }
     match (req.method.as_str(), req.path.as_str()) {
         ("GET", "/health") => {
@@ -40,23 +46,30 @@ fn handle(server: &KnowledgeServer, bound: &SocketAddr, stream: &mut TcpStream) 
     }
 }
 
-fn bind(addr: &str) -> Result<(TcpListener, SocketAddr)> {
+fn bind(addr: &str, allow_remote: bool) -> Result<(TcpListener, SocketAddr)> {
     let listener = TcpListener::bind(addr).with_context(|| format!("bind {addr}"))?;
     let bound = listener.local_addr()?;
+    if !bound.ip().is_loopback() {
+        if !allow_remote {
+            bail!("{bound} is not a loopback address; the API has no authentication, so serving it beyond this machine needs --http-allow-remote and a network you trust");
+        }
+        eprintln!("kb: WARNING http api reachable from the network at http://{bound} with no authentication; every chunk in the store is readable by anyone who can connect");
+    } else {
+        eprintln!("kb: http api on http://{bound}  (GET /health, GET /tools, POST /tools/<name>)");
+    }
     Ok((listener, bound))
 }
 
-pub fn start(server: Arc<KnowledgeServer>, addr: &str) -> Result<(SocketAddr, Arc<AtomicBool>)> {
-    let (listener, bound) = bind(addr)?;
+pub fn start(server: Arc<KnowledgeServer>, addr: &str, allow_remote: bool) -> Result<(SocketAddr, Arc<AtomicBool>)> {
+    let (listener, bound) = bind(addr, allow_remote)?;
     let stop = Arc::new(AtomicBool::new(false));
     let stop2 = stop.clone();
     thread::spawn(move || accept_loop(listener, stop2, move |s| { let _ = handle(&server, &bound, s); }));
     Ok((bound, stop))
 }
 
-pub fn serve_blocking(server: Arc<KnowledgeServer>, addr: &str) -> Result<()> {
-    let (listener, bound) = bind(addr)?;
-    eprintln!("kb: http api on http://{bound}  (GET /health, GET /tools, POST /tools/<name>)");
+pub fn serve_blocking(server: Arc<KnowledgeServer>, addr: &str, allow_remote: bool) -> Result<()> {
+    let (listener, bound) = bind(addr, allow_remote)?;
     accept_loop(listener, Arc::new(AtomicBool::new(false)), move |s| { let _ = handle(&server, &bound, s); });
     Ok(())
 }

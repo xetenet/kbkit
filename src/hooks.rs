@@ -72,22 +72,34 @@ fn block(reason: &str, short: &str) -> String {
     json!({ "decision": "block", "reason": reason, "systemMessage": short }).to_string()
 }
 
-pub fn stop(root: &Root) -> String {
+fn stop_verdict(root: &Root) -> Option<(String, String)> {
     if let Err(e) = root.require() {
-        return block(&format!("record check failed: {e}; the hook must point at a record root"), "record check failed");
+        return Some((format!("record check failed: {e}; the hook must point at a record root"), "record check failed".into()));
     }
     if skip_active(root) {
-        return String::new();
+        return None;
     }
     match newest_state_age_hours(root) {
         Some(age) if age >= STALE_HOURS => {
             let h = (age * 10.0).round() / 10.0;
-            block(&format!("state files {h}h stale: file this session's changes per ARCHIVAL_PROTOCOL.md, commit, then stop"), &format!("state files {h}h stale - filing"))
+            Some((format!("state files {h}h stale: file this session's changes per ARCHIVAL_PROTOCOL.md, commit, then stop"), format!("state files {h}h stale - filing")))
         }
-        Some(age) if age < 0.0 => block("the newest state file's modification time is in the future (clock skew, or a file copied from another machine); re-save it after filing so the cadence can be checked", "state file dated in the future"),
-        Some(_) => String::new(),
-        None => block("no state file could be read; the cadence cannot be checked", "state files unreadable"),
+        Some(age) if age < 0.0 => Some(("the newest state file's modification time is in the future (clock skew, or a file copied from another machine); re-save it after filing so the cadence can be checked".into(), "state file dated in the future".into())),
+        Some(_) => None,
+        None => Some(("no state file could be read; the cadence cannot be checked".into(), "state files unreadable".into())),
     }
+}
+
+pub fn stop(root: &Root, already_blocked: bool) -> String {
+    match stop_verdict(root) {
+        None => String::new(),
+        Some((reason, short)) if already_blocked => json!({ "systemMessage": format!("kb: {short}; blocked once already, not blocking again: {reason}") }).to_string(),
+        Some((reason, short)) => block(&reason, &short),
+    }
+}
+
+pub fn stop_hook_active_from(input: &str) -> bool {
+    serde_json::from_str::<Value>(input).ok().and_then(|v| v["stop_hook_active"].as_bool()).unwrap_or(false)
 }
 
 pub fn compact(root: &Root, phase: &str) -> Result<String> {
@@ -112,7 +124,14 @@ pub fn install_claude_code(root: &Root, settings: &Path) -> Result<(Vec<String>,
     root.require()?;
     let exe = display_path(&std::env::current_exe().context("current exe")?);
     let rootp = canonical_root(root)?;
+    for (what, v) in [("binary path", exe.as_str()), ("record path", rootp.as_str())] {
+        if v.chars().any(|c| matches!(c, '"' | '$' | '`' | '\\') || c.is_control()) {
+            bail!("the {what} {v:?} contains a character the harness shell would interpret; use a plainer path");
+        }
+    }
     let marker = hook_marker(&rootp);
+    let settings = &fs::canonicalize(settings).unwrap_or_else(|_| settings.to_path_buf());
+    let mode = fs::metadata(settings).ok().map(|m| m.permissions());
     let mut settings_json: Value = if settings.exists() { serde_json::from_slice(&fs::read(settings)?)? } else { json!({}) };
     if !settings_json.is_object() {
         bail!("{} is not a JSON object", settings.display());
@@ -130,14 +149,20 @@ pub fn install_claude_code(root: &Root, settings: &Path) -> Result<(Vec<String>,
             bail!("{}: hooks.{event} is not an array", settings.display());
         }
         let list = arr.as_array_mut().unwrap();
-        let before = list.len();
-        let mine = |e: &Value| e["hooks"].as_array().map(|hs| hs.iter().any(|h| h["command"].as_str().map(|c| c.contains(&format!("{marker} {sub}"))).unwrap_or(false))).unwrap_or(false);
+        let mine = |h: &Value| h["command"].as_str().map(|c| c.contains(&format!("{marker} {sub}"))).unwrap_or(false);
         let exact = list.iter().any(|e| e["hooks"].as_array().map(|hs| hs.iter().any(|h| h["command"] == json!(cmd))).unwrap_or(false));
         if exact {
             continue;
         }
-        list.retain(|e| !mine(e));
-        let removed = before - list.len();
+        let mut removed = 0usize;
+        for group in list.iter_mut() {
+            if let Some(hs) = group["hooks"].as_array_mut() {
+                let n = hs.len();
+                hs.retain(|h| !mine(h));
+                removed += n - hs.len();
+            }
+        }
+        list.retain(|g| g["hooks"].as_array().map(|hs| !hs.is_empty()).unwrap_or(true));
         list.push(json!({ "hooks": [{ "type": "command", "command": cmd, "timeout": 15, "statusMessage": status }] }));
         if removed > 0 {
             replaced.push(event.to_string());
@@ -145,7 +170,13 @@ pub fn install_claude_code(root: &Root, settings: &Path) -> Result<(Vec<String>,
             added.push(event.to_string());
         }
     }
-    crate::paths::atomic_write(settings, &serde_json::to_vec_pretty(&settings_json)?)?;
+    if settings.exists() {
+        let backup = settings.with_file_name(format!("{}.before-kb-hooks", settings.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default()));
+        if !backup.exists() {
+            fs::copy(settings, &backup)?;
+        }
+    }
+    crate::paths::atomic_write_like(settings, &serde_json::to_vec_pretty(&settings_json)?, mode)?;
     let back: Value = serde_json::from_slice(&fs::read(settings)?)?;
     for (event, sub, _) in EVENTS {
         let ok = back["hooks"][event].as_array().map(|a| a.iter().any(|e| e.to_string().contains(&format!("{marker} {sub}").replace('"', "\\\"")))).unwrap_or(false);

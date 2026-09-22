@@ -82,6 +82,10 @@ pub fn lf(s: &str) -> String {
 }
 
 pub fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
+    atomic_write_like(path, bytes, None)
+}
+
+pub fn atomic_write_like(path: &Path, bytes: &[u8], perms: Option<std::fs::Permissions>) -> Result<()> {
     let parent = path.parent().context("atomic_write: path has no parent")?;
     std::fs::create_dir_all(parent)?;
     let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
@@ -90,9 +94,24 @@ pub fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
         let mut f = std::fs::File::create(&tmp).with_context(|| format!("create {}", tmp.display()))?;
         f.write_all(bytes)?;
         f.sync_all()?;
+        if let Some(p) = perms {
+            let _ = f.set_permissions(p);
+        }
     }
     std::fs::rename(&tmp, path).with_context(|| format!("replace {}", path.display()))?;
     Ok(())
+}
+
+pub fn private_perms() -> Option<std::fs::Permissions> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        Some(std::fs::Permissions::from_mode(0o600))
+    }
+    #[cfg(not(unix))]
+    {
+        None
+    }
 }
 
 pub fn fmt_utc(t: &chrono::DateTime<chrono::Utc>) -> String {

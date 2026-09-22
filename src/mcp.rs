@@ -63,11 +63,19 @@ pub fn serve_stdio(server: &KnowledgeServer) -> Result<()> {
     let mut line: Vec<u8> = Vec::new();
     loop {
         line.clear();
-        let n = reader.read_until(b'\n', &mut line)?;
+        let n = std::io::Read::take(std::io::Read::by_ref(&mut reader), MAX_LINE_BYTES as u64 + 1).read_until(b'\n', &mut line)?;
         if n == 0 {
             break;
         }
         if line.len() > MAX_LINE_BYTES {
+            let mut rest: Vec<u8> = Vec::new();
+            loop {
+                rest.clear();
+                let m = std::io::Read::take(std::io::Read::by_ref(&mut reader), 1 << 20).read_until(b'\n', &mut rest)?;
+                if m == 0 || rest.ends_with(b"\n") {
+                    break;
+                }
+            }
             let r = error(&Value::Null, -32600, "request exceeds 4 MiB");
             writeln!(stdout, "{r}")?;
             stdout.flush()?;

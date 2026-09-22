@@ -8,11 +8,12 @@ use walkdir::WalkDir;
 use crate::bm25::Bm25;
 use crate::chunk::chunk_blocks;
 use crate::embed::Embedder;
-use crate::ignore::IgnoreRules;
+use crate::ignore::{IgnoreRules, PRIVILEGE};
 use crate::kbtypes::{chunk_id, digest_bytes, digest_text, doc_id};
 use crate::mlog::{MerkleLog, LOG_FILE};
 use crate::paths::{display_path, now_utc, to_slash};
 use crate::reader::parse_text_bytes;
+use crate::secrets;
 use crate::store::{ChunkRec, Config, DocRec, Store, IGNORE_MANIFEST_FILE};
 use crate::vindex::{embed_signature, VectorIndex};
 
@@ -24,6 +25,7 @@ pub struct Opts {
     pub query_instruct: String,
     pub rerank_url: Option<String>,
     pub retry_base_secs: u64,
+    pub include_privileged: bool,
 }
 
 #[derive(Default, Serialize)]
@@ -35,6 +37,8 @@ pub struct Report {
     pub files_unreadable: Vec<String>,
     pub files_too_large: Vec<String>,
     pub files_empty: Vec<String>,
+    pub files_privileged: Vec<String>,
+    pub secret_lines_withheld: usize,
     pub docs: usize,
     pub docs_unchanged: usize,
     pub chunks: usize,
@@ -51,6 +55,16 @@ pub struct Report {
     pub log_root: String,
     pub fatal: Option<String>,
     pub not_done: Vec<String>,
+}
+
+fn withhold_secrets(raw: Vec<u8>) -> (Vec<u8>, usize) {
+    let text = String::from_utf8_lossy(&raw);
+    let (kept, dropped) = secrets::withhold(&text);
+    if dropped == 0 {
+        (raw, 0)
+    } else {
+        (kept.into_bytes(), dropped)
+    }
 }
 
 impl Report {
@@ -74,7 +88,8 @@ pub fn run(root: &Path, opts: &Opts) -> Result<Report> {
                 return true;
             }
             let rel = to_slash(e.path().strip_prefix(&root).unwrap_or(e.path()));
-            !rules.decide_rel(&rel, true).excluded
+            let d = rules.decide_rel(&rel, true);
+            !d.excluded || d.kind.as_deref() == Some(PRIVILEGE)
         });
         for entry in walker {
             match entry {
@@ -96,7 +111,12 @@ pub fn run(root: &Path, opts: &Opts) -> Result<Report> {
     for (rel, path) in candidates {
         report.files_seen += 1;
         let d = rules.decide(&rel, false);
-        if d.excluded {
+        if d.excluded && d.kind.as_deref() == Some(PRIVILEGE) {
+            if !opts.include_privileged {
+                report.files_privileged.push(rel.clone());
+                continue;
+            }
+        } else if d.excluded {
             report.files_excluded += 1;
             report.excluded.push((rel.clone(), d.rule.unwrap_or_default()));
             continue;
@@ -113,13 +133,19 @@ pub fn run(root: &Path, opts: &Opts) -> Result<Report> {
             }
         };
         let hash = digest_bytes(&raw);
-        let (blocks, stats) = match parse_text_bytes(&raw) {
+        let did = doc_id(&raw);
+        let (raw, withheld) = withhold_secrets(raw);
+        report.secret_lines_withheld += withheld;
+        let (blocks, mut stats) = match parse_text_bytes(&raw) {
             Ok(x) => x,
             Err(why) => {
                 report.files_unreadable.push(format!("{rel}: {why}"));
                 continue;
             }
         };
+        if withheld > 0 {
+            stats.warnings.push(format!("{withheld} key-shaped line(s) withheld from the index"));
+        }
         if blocks.is_empty() {
             report.files_empty.push(rel.clone());
             continue;
@@ -142,7 +168,7 @@ pub fn run(root: &Path, opts: &Opts) -> Result<Report> {
         if !stats.warnings.is_empty() {
             report.doc_warnings.insert(rel.clone(), stats.warnings.clone());
         }
-        docs.insert(rel.clone(), DocRec { id: doc_id(&raw), hash, display_name: path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default(), chunk_ids: ids, warnings: stats.warnings, ingested: now_utc() });
+        docs.insert(rel.clone(), DocRec { id: did, hash, display_name: path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default(), chunk_ids: ids, warnings: stats.warnings, withheld_lines: withheld, ingested: now_utc() });
     }
     report.docs = docs.len();
     report.chunks = chunks.len();
@@ -228,7 +254,14 @@ pub fn run(root: &Path, opts: &Opts) -> Result<Report> {
     store.save_chunks(&chunks)?;
     store.save_docs(&docs)?;
     store.save_config(&config)?;
-    let manifest: Vec<serde_json::Value> = rules.manifest().into_iter().map(|(p, d)| serde_json::json!({ "path": p, "rule": d.rule, "file": d.file, "line": d.line, "kind": d.kind })).collect();
+    let manifest: Vec<serde_json::Value> = rules
+        .manifest()
+        .into_iter()
+        .map(|(p, d)| {
+            let shown = if d.kind.as_deref() == Some(crate::ignore::PRIVILEGE) { format!("<privileged {}>", &digest_text(&p)[..16]) } else { p };
+            serde_json::json!({ "path": shown, "rule": d.rule, "file": d.file, "line": d.line, "kind": d.kind })
+        })
+        .collect();
     store.write_json(IGNORE_MANIFEST_FILE, &manifest)?;
     let cfg_hash = config.embed_config_hash();
     let mut log = MerkleLog::open(&store.dir.join(LOG_FILE))?;
@@ -242,8 +275,11 @@ pub fn run(root: &Path, opts: &Opts) -> Result<Report> {
     for e in &report.files_empty {
         log.append("ingest", &serde_json::json!({ "path": e, "chunks": 0 }), &cfg_hash)?;
     }
+    for p in &report.files_privileged {
+        log.append("ingest", &serde_json::json!({ "path": format!("<privileged {}>", &digest_text(p)[..16]), "privileged": true, "skipped": true }), &cfg_hash)?;
+    }
     for (path, d) in &docs {
-        log.append("ingest", &serde_json::json!({ "path": path, "doc_id": d.id, "hash": d.hash, "chunks": d.chunk_ids.len() }), &cfg_hash)?;
+        log.append("ingest", &serde_json::json!({ "path": path, "doc_id": d.id, "hash": d.hash, "chunks": d.chunk_ids.len(), "withheld_lines": d.withheld_lines }), &cfg_hash)?;
     }
     let (n, r) = log.verify()?;
     report.log_entries = n;
@@ -256,6 +292,7 @@ pub fn print(r: &Report) {
     println!("ingest {}", r.root);
     println!("  files      seen {}  excluded {}  unreadable {}  too-large {}  empty {}", r.files_seen, r.files_excluded, r.files_unreadable.len(), r.files_too_large.len(), r.files_empty.len());
     println!("  documents  {}  (unchanged since last run: {})", r.docs, r.docs_unchanged);
+    println!("  withheld   {} key-shaped line(s) kept out of the index; {} privileged file(s) skipped{}", r.secret_lines_withheld, r.files_privileged.len(), if r.files_privileged.is_empty() { "" } else { " (--include-privileged to index them)" });
     let tiers: Vec<String> = r.chunks_by_tier.iter().map(|(k, v)| format!("{k} {v}")).collect();
     println!("  chunks     {}  duplicates {}  by tier: {}", r.chunks, r.chunks_duplicate, if tiers.is_empty() { "none".into() } else { tiers.join(", ") });
     match r.embed_dim {

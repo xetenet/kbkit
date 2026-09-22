@@ -1,5 +1,5 @@
 use serde_json::{json, Value};
-use std::time::Duration;
+use crate::netclient;
 
 pub const DEFAULT_BATCH: usize = 16;
 pub const DEFAULT_BATCH_TOKENS: usize = 2048;
@@ -25,7 +25,7 @@ pub struct Reranker {
 
 impl Reranker {
     pub fn new(url: &str) -> Self {
-        Reranker { url: url.trim_end_matches('/').to_string(), agent: ureq::AgentBuilder::new().timeout(Duration::from_secs(120)).build() }
+        Reranker { url: url.trim_end_matches('/').to_string(), agent: netclient::agent(120) }
     }
 
     pub fn plan_batches(query: &str, docs: &[String]) -> (Vec<Vec<usize>>, Vec<usize>) {
@@ -62,7 +62,7 @@ impl Reranker {
             ureq::Error::Status(code, _) => format!("HTTP {code} from the rerank endpoint"),
             other => format!("rerank endpoint unreachable: {}", other.to_string().chars().take(120).collect::<String>()),
         })?;
-        let body: Value = resp.into_json().map_err(|e| format!("rerank response is not JSON: {e}"))?;
+        let body: Value = netclient::json_body(resp).map_err(|e| format!("rerank {e}"))?;
         let results = body.get("results").and_then(|r| r.as_array()).ok_or_else(|| "rerank response has no results list".to_string())?;
         let mut out: Vec<Option<f64>> = vec![None; docs.len()];
         for item in results {

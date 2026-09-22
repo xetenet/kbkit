@@ -158,14 +158,18 @@ impl VectorIndex {
         if digest_bytes(&bytes) != header.vectors_sha256 {
             bail!("{VECTORS_FILE} does not match the hash recorded in {VINDEX_HEADER}; the index is corrupt or was edited");
         }
-        if bytes.len() != header.rows * header.dim * 4 {
-            bail!("{VECTORS_FILE} has {} bytes, expected {}", bytes.len(), header.rows * header.dim * 4);
+        let expected = header.rows.checked_mul(header.dim).and_then(|n| n.checked_mul(4)).with_context(|| format!("{VINDEX_HEADER} declares rows and dim whose product overflows"))?;
+        if bytes.len() != expected {
+            bail!("{VECTORS_FILE} has {} bytes, expected {expected}", bytes.len());
+        }
+        if header.ids.len() != header.rows {
+            bail!("{VINDEX_HEADER} lists {} ids for {} rows", header.ids.len(), header.rows);
         }
         let mat: Vec<f32> = bytes.chunks_exact(4).map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect();
         for row in 0..header.rows {
             let r = &mat[row * header.dim..(row + 1) * header.dim];
             let norm = r.iter().map(|v| v * v).sum::<f32>().sqrt();
-            if (norm - 1.0).abs() > NORM_TOLERANCE {
+            if !norm.is_finite() || (norm - 1.0).abs() > NORM_TOLERANCE {
                 bail!("row {row} ({}) is not a unit vector (norm {norm}); refusing to load", header.ids[row]);
             }
         }

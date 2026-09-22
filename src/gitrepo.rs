@@ -79,8 +79,16 @@ pub fn tag_today(dir: &Path) -> Result<String> {
     Ok(tag)
 }
 
-pub fn rewind(dir: &Path, tag: &str, files: &[String]) -> Result<()> {
+pub fn rewind(dir: &Path, tag: &str, files: &[String], discard_uncommitted: bool) -> Result<()> {
     let refs: Vec<&str> = files.iter().map(String::as_str).collect();
+    if !discard_uncommitted {
+        let mut st = vec!["status", "--porcelain", "--"];
+        st.extend(&refs);
+        let dirty = git_ok(dir, &st)?;
+        if !dirty.trim().is_empty() {
+            bail!("uncommitted changes would be lost: {}; commit them first, or pass --discard-uncommitted", dirty.lines().map(|l| l.trim()).collect::<Vec<_>>().join("; "));
+        }
+    }
     let mut args = vec!["checkout", tag, "--"];
     args.extend(&refs);
     git_ok(dir, &args)?;

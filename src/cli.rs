@@ -16,6 +16,8 @@ use crate::{doctor, gitrepo, hooks, httpapi, ingest, init, lint, manifest, mcp, 
 pub struct Cli {
     #[arg(long, global = true, env = "KB_ROOT")]
     pub root: Option<PathBuf>,
+    #[arg(long, global = true, env = "KB_ALLOW_REMOTE_ENDPOINTS")]
+    pub allow_remote_endpoints: bool,
     #[command(subcommand)]
     pub cmd: Cmd,
 }
@@ -60,6 +62,8 @@ pub enum Cmd {
         query_instruct: String,
         #[arg(long, env = "KB_RERANK_URL")]
         rerank_url: Option<String>,
+        #[arg(long)]
+        include_privileged: bool,
     },
     Search {
         query: String,
@@ -81,6 +85,8 @@ pub enum Cmd {
         rerank_url: Option<String>,
         #[arg(long)]
         no_embed: bool,
+        #[arg(long)]
+        http_allow_remote: bool,
     },
     Explain {
         path: String,
@@ -146,6 +152,8 @@ pub enum GitCmd {
         tag: String,
         #[arg(required = true)]
         files: Vec<String>,
+        #[arg(long)]
+        discard_uncommitted: bool,
     },
 }
 
@@ -222,6 +230,10 @@ pub enum LogCmd {
     Check { seq: usize, size: usize, entry_hash: String, root: String, #[arg(required = true)] proof: Vec<String> },
 }
 
+fn local_only(urls: &[Option<&str>], allow_remote: bool) -> Result<()> {
+    crate::netclient::require_local(urls, allow_remote).map_err(|e| anyhow::anyhow!(e))
+}
+
 fn open_log(root: &Root) -> Result<MerkleLog> {
     let lp = Store::at(&root.dir).dir.join(LOG_FILE);
     if !lp.exists() {
@@ -239,6 +251,7 @@ fn status_cmd(root: &Root, session: &str, id: &str, status: &str, title: Option<
 }
 
 pub fn run(cli: Cli) -> Result<i32> {
+    let allow_remote = cli.allow_remote_endpoints;
     let root = Root::resolve(cli.root)?;
     match cli.cmd {
         Cmd::Init { owner, project, force, no_selftest } => init::run(&root, &init::Opts { owner, project, force, selftest: !no_selftest, quiet: false }),
@@ -286,32 +299,38 @@ pub fn run(cli: Cli) -> Result<i32> {
                     println!("{}", gitrepo::tag_today(&root.dir)?);
                     Ok(0)
                 }
-                GitCmd::Rewind { tag, files } => {
-                    gitrepo::rewind(&root.dir, &tag, &files)?;
+                GitCmd::Rewind { tag, files, discard_uncommitted } => {
+                    gitrepo::rewind(&root.dir, &tag, &files, discard_uncommitted)?;
                     println!("rewound {} file(s) to {tag} and committed", files.len());
                     Ok(0)
                 }
             }
         }
-        Cmd::Ingest { embed_url, embed_model, query_instruct, rerank_url } => {
-            let report = ingest::run(&root.dir, &ingest::Opts { embed_url, embed_model, query_instruct, rerank_url, retry_base_secs: 5 })?;
+        Cmd::Ingest { embed_url, embed_model, query_instruct, rerank_url, include_privileged } => {
+            local_only(&[embed_url.as_deref(), rerank_url.as_deref()], allow_remote)?;
+            let report = ingest::run(&root.dir, &ingest::Opts { embed_url, embed_model, query_instruct, rerank_url, retry_base_secs: 5, include_privileged })?;
             ingest::print(&report);
             Ok(if report.clean() { 0 } else { 1 })
         }
         Cmd::Search { query, k, json, full } => {
+            let (embed_at, rerank_at) = search::endpoints(&root.dir, None, None, false)?;
+            local_only(&[embed_at.as_deref(), rerank_at.as_deref()], allow_remote)?;
             let answer = search::run(&root.dir, &query, &search::Opts { k, full })?;
             search::print(&answer, json)?;
             Ok(0)
         }
-        Cmd::Serve { stdio, http, embed_url, rerank_url, no_embed } => {
+        Cmd::Serve { stdio, http, embed_url, rerank_url, no_embed, http_allow_remote } => {
+            let (embed_at, rerank_at) = search::endpoints(&root.dir, embed_url.clone(), rerank_url.clone(), no_embed)?;
+            local_only(&[embed_at.as_deref(), rerank_at.as_deref()], allow_remote)?;
+            eprintln!("kb: query text is sent to embed {} and rerank {}", embed_at.as_deref().unwrap_or("nowhere (lexical only)"), rerank_at.as_deref().unwrap_or("nowhere"));
             let server = Arc::new(search::open(&root.dir, embed_url, rerank_url, no_embed)?);
             match http {
                 Some(bind) if stdio => {
-                    let (addr, _stop) = httpapi::start(server.clone(), &bind)?;
+                    let (addr, _stop) = httpapi::start(server.clone(), &bind, http_allow_remote)?;
                     eprintln!("kb: http api on http://{addr}");
                     mcp::serve_stdio(&server)?;
                 }
-                Some(bind) => httpapi::serve_blocking(server, &bind)?,
+                Some(bind) => httpapi::serve_blocking(server, &bind, http_allow_remote)?,
                 None => mcp::serve_stdio(&server)?,
             }
             Ok(0)
@@ -329,7 +348,14 @@ pub fn run(cli: Cli) -> Result<i32> {
                 Ok(0)
             }
             HookCmd::Stop => {
-                let out = hooks::stop(&root);
+                let active = if std::io::IsTerminal::is_terminal(&std::io::stdin()) {
+                    false
+                } else {
+                    let mut input = String::new();
+                    let _ = std::io::Read::read_to_string(&mut std::io::Read::take(std::io::stdin(), 1 << 20), &mut input);
+                    hooks::stop_hook_active_from(&input)
+                };
+                let out = hooks::stop(&root, active);
                 if !out.is_empty() {
                     println!("{out}");
                 }
@@ -474,7 +500,7 @@ pub fn run(cli: Cli) -> Result<i32> {
             Ok(if r.ok { 0 } else { 1 })
         }
         Cmd::Doctor { embed_url, rerank_url, settings, json } => {
-            let (lines, ok) = doctor::run(&root, &doctor::Opts { embed_url, rerank_url, settings })?;
+            let (lines, ok) = doctor::run(&root, &doctor::Opts { embed_url, rerank_url, settings, allow_remote_endpoints: allow_remote })?;
             doctor::print(&lines, ok, json)?;
             Ok(if ok { 0 } else { 1 })
         }
@@ -504,6 +530,7 @@ pub fn run(cli: Cli) -> Result<i32> {
         },
         Cmd::Registrar { cmd } => match cmd {
             RegistrarCmd::Run { deep, model_url, model, transcripts, window_hours } => {
+                local_only(&[model_url.as_deref()], allow_remote)?;
                 let o = registrar::run(&root, &registrar::Opts { deep, model_url, model, transcripts, window_hours })?;
                 println!("report {}", o.report_path.display());
                 if let Some(p) = &o.proposals_path {

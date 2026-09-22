@@ -102,7 +102,7 @@
   {
    "excluded": true,
    "explain": "excluded by line 48 of <built-in>: node_modules/ — its parent directory 'node_modules' is excluded, and a later negation cannot re-include a file inside an excluded directory",
-   "file": "../../../../kbkit/<built-in>",
+   "file": "<built-in>",
    "is_dir": false,
    "kind": "scope",
    "line": 48,
@@ -135,7 +135,7 @@
   {
    "excluded": true,
    "explain": "excluded by line 36 of <built-in>: .*",
-   "file": "../../../../kbkit/<built-in>",
+   "file": "<built-in>",
    "is_dir": false,
    "kind": "scope",
    "line": 36,
@@ -190,7 +190,7 @@
   {
    "excluded": true,
    "explain": "excluded by line 14 of <built-in>: *.zip",
-   "file": "../../../../kbkit/<built-in>",
+   "file": "<built-in>",
    "is_dir": false,
    "kind": "scope",
    "line": 14,
@@ -201,7 +201,7 @@
   {
    "excluded": true,
    "explain": "excluded by line 9 of <built-in>: Thumbs.db",
-   "file": "../../../../kbkit/<built-in>",
+   "file": "<built-in>",
    "is_dir": false,
    "kind": "scope",
    "line": 9,

@@ -57,7 +57,7 @@ pub fn to_bytes(m: &Manifest) -> Result<Vec<u8>> {
 
 pub fn save(root: &Root, m: &Manifest) -> Result<String> {
     let bytes = to_bytes(m)?;
-    fs::write(root.path(FILE_MANIFEST), &bytes)?;
+    crate::paths::atomic_write(&root.path(FILE_MANIFEST), &bytes)?;
     Ok(digest_bytes(&bytes))
 }
 

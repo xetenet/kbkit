@@ -1,9 +1,9 @@
-use anyhow::{Context, Result};
+use anyhow::{bail, Context, Result};
 use std::fs;
 
 use crate::gitrepo;
 use crate::manifest;
-use crate::paths::{lf, to_slash, today, Root, FILE_ATTENTION, FILE_TOPIC, HOOK_FILES, RULE_FILES};
+use crate::paths::{atomic_write, display_path, lf, to_slash, today, Root, FILE_ATTENTION, FILE_TOPIC, HOOK_FILES, RULE_FILES};
 use crate::selftest;
 use crate::templates::{render, Vars, TEMPLATES};
 
@@ -65,7 +65,31 @@ fn record_manifest_hash(root: &Root, hash: &str) -> Result<()> {
     if !inserted {
         out.push(line);
     }
-    fs::write(&p, out.join("\n") + "\n")?;
+    atomic_write(&p, (out.join("\n") + "\n").as_bytes())?;
+    Ok(())
+}
+
+fn refuse_foreign(root: &Root, force: bool) -> Result<()> {
+    let gi = root.path(".gitignore");
+    if gi.exists() {
+        let ours = fs::read_to_string(&gi).map(|s| s.starts_with("# Allowlist-only")).unwrap_or(false);
+        if !ours {
+            if !force {
+                bail!("{} already has a .gitignore that kb did not write; the allowlist rule cannot hold beside it. Pass --force to replace it (a copy is kept as .gitignore.before-kb-init)", display_path(&root.dir));
+            }
+            let keep = root.path(".gitignore.before-kb-init");
+            if !keep.exists() {
+                fs::copy(&gi, &keep)?;
+            }
+        }
+    }
+    if gitrepo::is_repo(&root.dir) {
+        let hp = gitrepo::git_ok(&root.dir, &["config", "--get", "core.hooksPath"]).unwrap_or_default();
+        let hp = hp.trim();
+        if !hp.is_empty() && hp != ".githooks" && !force {
+            bail!("{} is already a git repository with core.hooksPath = {hp}; kb init would rewire its hooks. Pass --force to accept that", display_path(&root.dir));
+        }
+    }
     Ok(())
 }
 
@@ -75,6 +99,7 @@ pub fn run(root: &Root, o: &Opts) -> Result<i32> {
             println!("{s}");
         }
     };
+    refuse_foreign(root, o.force)?;
     let written = write_record(root, &o.owner, &o.project, o.force)?;
     for w in &written {
         say(&format!("wrote   {w}"));
@@ -82,7 +107,7 @@ pub fn run(root: &Root, o: &Opts) -> Result<i32> {
     if gitrepo::available() {
         gitrepo::init(&root.dir)?;
         gitrepo::stage_executable(&root.dir, &HOOK_FILES)?;
-        say("git     repository ready, hooks in .githooks staged executable, no remote");
+        say("git     repository ready: core.hooksPath=.githooks and core.autocrlf=false set, hooks in .githooks staged executable, no remote");
     } else {
         say("git     NOT FOUND: rewind, pre-commit lint, and push refusal are UNVERIFIED until git is installed");
     }

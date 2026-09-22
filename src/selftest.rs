@@ -136,6 +136,20 @@ fn check_manifest(root: &Root) -> Result<Check> {
     Ok(check("manifest.verify", modified && missing && mode_flagged, green, "edited rule doc, deleted hook, and (on unix) a hook restored without its executable bit all detected; clean after restore"))
 }
 
+fn check_rewind(root: &Root) -> Result<Check> {
+    let tag = gitrepo::tag_today(&root.dir)?;
+    let p = root.path(FILE_INDEX);
+    let tagged = fs::read(&p)?;
+    append(&p, "\n- 2026-01-01: committed after the tag\n")?;
+    commit_all(root, "selftest: a commit after the tag")?;
+    append(&p, "\n- 2026-01-01: uncommitted edit that rewind must not destroy\n")?;
+    let refused = gitrepo::rewind(&root.dir, &tag, &[FILE_INDEX.to_string()], false).is_err();
+    let still_there = fs::read_to_string(&p)?.contains("uncommitted edit");
+    gitrepo::rewind(&root.dir, &tag, &[FILE_INDEX.to_string()], true)?;
+    let restored = fs::read(&p)? == tagged;
+    Ok(check("git.rewind", refused && still_there, restored, "rewind over an uncommitted edit is refused and the edit survives; with --discard-uncommitted the tagged content is restored and committed"))
+}
+
 fn check_init_rerun(root: &Root) -> Result<Check> {
     let p = root.path(FILE_ARCHIVAL);
     let orig = append(&p, "\nsoftened rule\n")?;
@@ -190,7 +204,7 @@ fn check_embed_retry(dim: usize) -> Result<Check> {
 
 fn check_dense_ingest(tmp: &Path, fake: &FakeEmbed) -> Result<Check> {
     let corpus = corpus_root(tmp)?;
-    let opts = ingest::Opts { embed_url: Some(fake.url.clone()), embed_model: "fake".into(), query_instruct: String::new(), rerank_url: None, retry_base_secs: 0 };
+    let opts = ingest::Opts { embed_url: Some(fake.url.clone()), embed_model: "fake".into(), query_instruct: String::new(), rerank_url: None, retry_base_secs: 0, include_privileged: false };
     let first = ingest::run(&corpus, &opts)?;
     let second = ingest::run(&corpus, &opts)?;
     let answer = search::run(&corpus.canonicalize()?, "Kepler wrote three laws", &search::Opts { k: 3, full: false })?;
@@ -200,9 +214,37 @@ fn check_dense_ingest(tmp: &Path, fake: &FakeEmbed) -> Result<Check> {
     Ok(check("ingest.dense+reuse+search", red, green, format!("poison chunk reported failed and the run is not clean; exe excluded; rerun reused {} vectors; search ranks the right doc first", second.embed_reused)))
 }
 
+fn check_ingest_guards(tmp: &Path) -> Result<Check> {
+    let c = tmp.join("guarded");
+    fs::create_dir_all(c.join("vendor"))?;
+    fs::create_dir_all(c.join("secret"))?;
+    let para = "Plain prose that is long enough to become a passage in the index for the guard control. ".repeat(6);
+    fs::write(c.join("notes.md"), format!("# Notes\n\n{para}\n\n{}\nAAAA\n-----END PRIVATE KEY-----\n\n{para}\n", fake_pem()))?;
+    fs::write(c.join("vendor/.env"), format!("TOKEN=abc\n{para}\n"))?;
+    fs::write(c.join("vendor/.kbignore"), ".env\n!.env\n!*.tmp\n")?;
+    fs::write(c.join("vendor/keep.tmp"), format!("# Keep\n\n{para}\n"))?;
+    fs::write(c.join(".kbignore"), "*.tmp\n[privilege]\nsecret/\n")?;
+    fs::write(c.join("secret/memo.md"), format!("# Memo\n\n{para}\n"))?;
+    let opts = |include: bool| ingest::Opts { embed_url: None, embed_model: "fake".into(), query_instruct: String::new(), rerank_url: None, retry_base_secs: 0, include_privileged: include };
+    let r = ingest::run(&c, &opts(false))?;
+    let store = Store::at(&c.canonicalize()?);
+    let chunks = store.load_chunks()?;
+    let text: String = chunks.values().map(|c| c.text.clone()).collect::<Vec<_>>().join("\n");
+    let withheld = r.secret_lines_withheld == 3 && !text.contains("PRIVATE KEY") && !text.contains("AAAA") && text.contains("Plain prose");
+    let env_out = !chunks.values().any(|c| c.doc == "vendor/.env");
+    let tmp_in = chunks.values().any(|c| c.doc == "vendor/keep.tmp");
+    let priv_out = r.files_privileged == vec!["secret/memo.md".to_string()] && !chunks.values().any(|c| c.doc.starts_with("secret/"));
+    let manifest = fs::read_to_string(store.dir.join(crate::store::IGNORE_MANIFEST_FILE))?;
+    let hidden = !manifest.contains("memo.md") && manifest.contains("<privileged ");
+    let pages_bomb = crate::reader::parse_text_bytes("\x0c".repeat(crate::reader::MAX_PAGES + 1).as_bytes()).is_err();
+    let with = ingest::run(&c, &opts(true))?;
+    let priv_in = with.files_privileged.is_empty() && store.load_chunks()?.values().any(|c| c.doc == "secret/memo.md");
+    Ok(check("ingest.guards", withheld && env_out && priv_out && hidden && pages_bomb, tmp_in && priv_in, "a key-shaped line is withheld from the index, a vendored .kbignore cannot re-include a dot-file, a privileged file is skipped and named only by hash, a form-feed bomb is refused; a vendored negation of a plain root rule still works and --include-privileged indexes the file"))
+}
+
 fn check_ingest_fatal(tmp: &Path) -> Result<Check> {
     let corpus = tmp.join("corpus");
-    let opts = ingest::Opts { embed_url: Some("http://127.0.0.1:9".into()), embed_model: "fake".into(), query_instruct: String::new(), rerank_url: None, retry_base_secs: 0 };
+    let opts = ingest::Opts { embed_url: Some("http://127.0.0.1:9".into()), embed_model: "fake".into(), query_instruct: String::new(), rerank_url: None, retry_base_secs: 0, include_privileged: false };
     let r = ingest::run(&corpus, &opts)?;
     Ok(check("ingest.dead-endpoint-is-fatal", r.fatal.is_some() && !r.clean(), r.chunks >= 3, "an unreachable endpoint is reported FATAL and the run is not clean; the lexical index is still written"))
 }
@@ -218,8 +260,15 @@ fn check_vindex_tamper(tmp: &Path) -> Result<Check> {
     fs::write(&vec_path, &tampered)?;
     let red = VectorIndex::load(&store.vindex_dir()).is_err();
     fs::write(&vec_path, &orig)?;
+    let hp = store.vindex_dir().join(crate::store::VINDEX_HEADER);
+    let header_orig = fs::read(&hp)?;
+    let mut hdr: serde_json::Value = serde_json::from_slice(&header_orig)?;
+    hdr["rows"] = serde_json::json!(u64::MAX / 8);
+    fs::write(&hp, serde_json::to_vec(&hdr)?)?;
+    let overflow = VectorIndex::load(&store.vindex_dir()).is_err();
+    fs::write(&hp, &header_orig)?;
     let green = VectorIndex::load(&store.vindex_dir()).is_ok();
-    Ok(check("vindex.tamper", red, green, "edited vectors file refused by hash; restored file loads"))
+    Ok(check("vindex.tamper", red && overflow, green, "edited vectors file refused by hash, a header whose rows overflow refused without panicking; restored files load"))
 }
 
 fn open_corpus_server(tmp: &Path, fake: &FakeEmbed) -> Result<KnowledgeServer> {
@@ -257,19 +306,23 @@ fn check_mcp(tmp: &Path, fake: &FakeEmbed) -> Result<Check> {
 
 fn check_http(tmp: &Path, fake: &FakeEmbed) -> Result<Check> {
     let server = Arc::new(open_corpus_server(tmp, fake)?);
-    let (addr, stop) = httpapi::start(server.clone(), "127.0.0.1:0")?;
+    let remote_refused = httpapi::start(server.clone(), "0.0.0.0:0", false).is_err();
+    let remote_endpoint = crate::netclient::require_local(&[Some("http://10.0.0.5:8081")], false).is_err() && crate::netclient::require_local(&[Some("http://127.0.0.1:8081"), Some("http://localhost:1/v1"), Some("http://[::1]:9"), None], false).is_ok() && crate::netclient::require_local(&[Some("https://api.example")], true).is_ok();
+    let (addr, stop) = httpapi::start(server.clone(), "127.0.0.1:0", false)?;
     let base = format!("http://{addr}");
     let tools: serde_json::Value = ureq::get(&format!("{base}/tools")).call()?.into_json()?;
     let bad = ureq::post(&format!("{base}/tools/kb_get")).send_json(serde_json::json!({ "chunk_id": "0000000000000000" }));
     let unknown = ureq::post(&format!("{base}/tools/kb_nope")).send_json(serde_json::json!({}));
+    let origin = ureq::post(&format!("{base}/tools/kb_coverage")).set("Origin", "https://evil.example").send_json(serde_json::json!({}));
+    let plain = ureq::post(&format!("{base}/tools/kb_coverage")).set("Content-Type", "text/plain").send_string("{}");
     let not_object = ureq::post(&format!("{base}/tools/kb_search")).send_json(serde_json::json!([1, 2]));
     let rebinding = ureq::get(&format!("{base}/health")).set("Host", "evil.example").call();
     let cov: serde_json::Value = ureq::post(&format!("{base}/tools/kb_coverage")).send_json(serde_json::json!({}))?.into_json()?;
     let hit: serde_json::Value = ureq::post(&format!("{base}/tools/kb_search")).send_json(serde_json::json!({ "query": "orbital mechanics ellipse", "k": 1 }))?.into_json()?;
     stop.store(true, std::sync::atomic::Ordering::SeqCst);
-    let red = matches!(bad, Err(ureq::Error::Status(400, _))) && matches!(unknown, Err(ureq::Error::Status(404, _))) && matches!(not_object, Err(ureq::Error::Status(400, _))) && matches!(rebinding, Err(ureq::Error::Status(421, _)));
+    let red = remote_refused && remote_endpoint && matches!(origin, Err(ureq::Error::Status(403, _))) && matches!(plain, Err(ureq::Error::Status(415, _))) && matches!(bad, Err(ureq::Error::Status(400, _))) && matches!(unknown, Err(ureq::Error::Status(404, _))) && matches!(not_object, Err(ureq::Error::Status(400, _))) && matches!(rebinding, Err(ureq::Error::Status(421, _)));
     let green = tools.as_array().map(|a| a.len()) == Some(server.tool_names().len()) && cov["chunks_searchable"].as_u64().unwrap_or(0) >= 3 && hit["results"][0]["source_path"].as_str().map(|p| p.ends_with("three.md")).unwrap_or(false);
-    Ok(check("http.tools-api", red, green, "bad id 400, unknown tool 404, non-object body 400, foreign Host 421; list, coverage, and search answer"))
+    Ok(check("http.tools-api", red, green, "a non-loopback bind and a non-loopback endpoint refused without the flag, a browser Origin 403, a non-JSON body 415, bad id 400, unknown tool 404, non-object body 400, foreign Host 421; list, coverage, and search answer"))
 }
 
 fn check_integrity(tmp: &Path, fake: &FakeEmbed) -> Result<Check> {
@@ -301,16 +354,18 @@ fn set_state_ages(root: &Root, hours: f64) -> Result<()> {
 }
 
 fn check_hooks(root: &Root, tmp: &Path) -> Result<Check> {
-    let fresh = hooks::stop(root).is_empty();
+    let fresh = hooks::stop(root, false).is_empty();
     set_state_ages(root, 5.0)?;
-    let blocked = hooks::stop(root).contains("\"decision\":\"block\"");
-    let not_a_record = hooks::stop(&Root { dir: tmp.join("nowhere") }).contains("\"decision\":\"block\"");
+    let blocked = hooks::stop(root, false).contains("\"decision\":\"block\"");
+    let once = { let s = hooks::stop(root, true); !s.contains("\"decision\"") && s.contains("blocked once already") };
+    let active_flag = hooks::stop_hook_active_from("{\"stop_hook_active\": true}") && !hooks::stop_hook_active_from("{}") && !hooks::stop_hook_active_from("not json");
+    let not_a_record = hooks::stop(&Root { dir: tmp.join("nowhere") }, false).contains("\"decision\":\"block\"");
     set_state_ages(root, -1.0)?;
-    let future = hooks::stop(root).contains("in the future");
+    let future = hooks::stop(root, false).contains("in the future");
     set_state_ages(root, 5.0)?;
     let marker = root.path(hooks::SKIP_MARKER);
     fs::write(&marker, (chrono::Utc::now() + chrono::Duration::hours(1)).to_rfc3339())?;
-    let skipped = hooks::stop(root).is_empty();
+    let skipped = hooks::stop(root, false).is_empty();
     fs::remove_file(&marker)?;
     set_state_ages(root, 0.0)?;
     fs::write(root.path(crate::paths::FILE_ATTENTION), "urgent line\n")?;
@@ -326,11 +381,17 @@ fn check_hooks(root: &Root, tmp: &Path) -> Result<Check> {
     let installed = hooks::installed_for(root, &settings);
     fs::write(&settings, "[]")?;
     let malformed = hooks::install_claude_code(root, &settings).is_err();
+    let marker = hooks::hook_marker(&hooks::canonical_root(root)?);
+    fs::write(&settings, serde_json::json!({ "permissions": { "allow": ["Bash"] }, "hooks": { "Stop": [{ "hooks": [{ "type": "command", "command": "echo mine" }, { "type": "command", "command": format!("\"/old/kb\" {marker} stop") }] }] } }).to_string())?;
+    let (_, replaced_stale) = hooks::install_claude_code(root, &settings)?;
+    let after: serde_json::Value = serde_json::from_slice(&fs::read(&settings)?)?;
+    let stop_groups = after["hooks"]["Stop"].as_array().cloned().unwrap_or_default();
+    let group_kept = stop_groups.first().and_then(|g| g["hooks"].as_array()).map(|hs| hs.len() == 1 && hs[0]["command"] == serde_json::json!("echo mine")).unwrap_or(false) && stop_groups.len() == 2 && !after.to_string().contains("/old/kb") && after["permissions"]["allow"][0] == serde_json::json!("Bash");
     fs::write(&settings, "{}")?;
     let (reinstalled, _) = hooks::install_claude_code(root, &settings)?;
-    let red = blocked && future && malformed && not_a_record;
-    let green = fresh && skipped && start_ok && pre.contains("UNFILED STATE") && post.contains("PostCompact") && added.len() == 4 && replaced.is_empty() && again_added.is_empty() && again_replaced.is_empty() && installed && reinstalled.len() == 4;
-    Ok(check("hooks.start+stop+compact+install", red, green, "stale files, a future-dated file, and a missing record all block the stop, malformed settings refused; skip marker honored, §0 and ATTENTION injected, install idempotent and read back"))
+    let red = blocked && future && malformed && not_a_record && replaced_stale == vec!["Stop".to_string()];
+    let green = fresh && once && active_flag && skipped && start_ok && pre.contains("UNFILED STATE") && post.contains("PostCompact") && added.len() == 4 && replaced.is_empty() && again_added.is_empty() && again_replaced.is_empty() && installed && reinstalled.len() == 4 && group_kept;
+    Ok(check("hooks.start+stop+compact+install", red, green, "stale files, a future-dated file, and a missing record all block the stop once and warn the second time, malformed settings refused, a stale kb entry replaced without touching the foreign hook beside it; skip marker honored, §0 and ATTENTION injected, install idempotent and read back"))
 }
 
 fn check_board(root: &Root, tmp: &Path) -> Result<Check> {
@@ -426,19 +487,25 @@ fn check_sunset_repos(root: &Root, tmp: &Path) -> Result<Check> {
 }
 
 fn check_doctor(root: &Root, tmp: &Path) -> Result<Check> {
-    let (lines, ok) = doctor::run(root, &doctor::Opts { embed_url: Some("http://127.0.0.1:9".into()), rerank_url: None, settings: Some(tmp.join("settings.json")) })?;
+    let (lines, ok) = doctor::run(root, &doctor::Opts { embed_url: Some("http://127.0.0.1:9".into()), rerank_url: None, settings: Some(tmp.join("settings.json")), allow_remote_endpoints: false })?;
     let embed_missing = lines.iter().any(|l| l.check == "embed.endpoint" && l.status == "MISSING");
     let git_ok = lines.iter().any(|l| l.check == "git" && l.status == "OK");
     let harness_ok = lines.iter().any(|l| l.check == "harness.claude-code" && l.status == "OK");
     gitrepo::git_ok(&root.dir, &["remote", "add", "origin", "https://example.invalid/x.git"])?;
-    let (lines2, ok2) = doctor::run(root, &doctor::Opts { embed_url: None, rerank_url: None, settings: Some(tmp.join("settings.json")) })?;
+    let (lines2, ok2) = doctor::run(root, &doctor::Opts { embed_url: None, rerank_url: None, settings: Some(tmp.join("settings.json")), allow_remote_endpoints: false })?;
     gitrepo::git_ok(&root.dir, &["remote", "remove", "origin"])?;
     let remote_fail = lines2.iter().any(|l| l.check == "record.verify" && l.status == "DRIFT" && l.detail.contains("origin"));
     let corpus = Root { dir: tmp.join("corpus").canonicalize()? };
-    let store_opts = doctor::Opts { embed_url: None, rerank_url: None, settings: Some(tmp.join("settings.json")) };
+    let store_opts = doctor::Opts { embed_url: None, rerank_url: None, settings: Some(tmp.join("settings.json")), allow_remote_endpoints: false };
     let (l3, _) = doctor::run(&corpus, &store_opts)?;
     let status = |lines: &[doctor::Line], check: &str| lines.iter().find(|l| l.check == check).map(|l| l.status.clone()).unwrap_or_default();
-    let store_ok = status(&l3, "store.chunks") == "OK" && status(&l3, "store.lexical") == "OK" && status(&l3, "store.dense") == "OK" && status(&l3, "store.log") == "OK";
+    let store_ok = status(&l3, "store.chunks") == "OK" && status(&l3, "store.lexical") == "OK" && status(&l3, "store.dense") == "OK" && status(&l3, "store.log") == "OK" && status(&l3, "store.sources") == "OK";
+    let three = corpus.dir.join("notes").join("three.md");
+    let three_orig = fs::read(&three)?;
+    fs::write(&three, b"changed after ingest\n")?;
+    let (l5, _) = doctor::run(&corpus, &store_opts)?;
+    fs::write(&three, &three_orig)?;
+    let sources_drift = status(&l5, "store.sources") == "DRIFT";
     let lp = Store::at(&corpus.dir).dir.join(LOG_FILE);
     let orig = fs::read(&lp)?;
     let text = String::from_utf8_lossy(&orig).to_string();
@@ -446,7 +513,7 @@ fn check_doctor(root: &Root, tmp: &Path) -> Result<Check> {
     let (l4, ok4) = doctor::run(&corpus, &store_opts)?;
     fs::write(&lp, &orig)?;
     let log_fail = status(&l4, "store.log") == "FAIL" && !ok4;
-    Ok(check("doctor.checks", remote_fail && !ok2 && embed_missing && log_fail, ok && git_ok && harness_ok && store_ok, "a remote fails the record run, a dead endpoint is MISSING, an edited ingest log fails the store run; clean root passes with git and the installed hooks OK, clean store passes all four index checks"))
+    Ok(check("doctor.checks", remote_fail && !ok2 && embed_missing && log_fail && sources_drift, ok && git_ok && harness_ok && store_ok, "a remote fails the record run, a dead endpoint is MISSING, an edited ingest log fails the store run, an edited source is DRIFT; clean root passes with git and the installed hooks OK, clean store passes every store check"))
 }
 
 fn check_migrate(root: &Root, tmp: &Path) -> Result<Check> {
@@ -471,13 +538,13 @@ fn check_migrate(root: &Root, tmp: &Path) -> Result<Check> {
 fn check_registrar(root: &Root, tmp: &Path) -> Result<Check> {
     let transcripts = tmp.join("transcripts");
     fs::create_dir_all(&transcripts)?;
-    fs::write(transcripts.join("a-note.txt"), format!("plain line\n{}\nanother plain line\n", fake_pem()))?;
+    fs::write(transcripts.join("a-note.txt"), format!("plain line\n{}\nAAAA\n-----END PRIVATE KEY-----\nanother plain line\n", fake_pem()))?;
     fs::write(transcripts.join("z-big.txt"), "filler line for the harvest cap\n".repeat(8000))?;
     let h = registrar::harvest(std::slice::from_ref(&transcripts), 24.0);
-    let harvest_ok = h.files == 2 && h.secret_lines == 1 && !h.text.contains("PRIVATE KEY") && h.text.contains("another plain line") && h.truncated && h.text.len() <= registrar::MAX_HARVEST_BYTES;
+    let harvest_ok = h.files == 2 && h.secret_lines == 3 && !h.text.contains("PRIVATE KEY") && !h.text.contains("AAAA") && h.text.contains("another plain line") && h.truncated && h.text.len() <= registrar::MAX_HARVEST_BYTES;
     let run = registrar::run(root, &registrar::Opts { deep: false, model_url: None, model: "x".into(), transcripts: vec![transcripts], window_hours: 24.0 })?;
     let report = fs::read_to_string(&run.report_path)?;
-    let report_ok = run.not_done.iter().any(|n| n.contains("model-url")) && report.contains("NOT checked this run") && report.contains("1 key-shaped line(s) withheld") && report.contains("truncated");
+    let report_ok = run.not_done.iter().any(|n| n.contains("model-url")) && report.contains("NOT checked this run") && report.contains("3 key-shaped line(s) withheld") && report.contains("truncated");
     let pp = root.path(FILE_PROJECT);
     fs::write(&pp, lf(&fs::read_to_string(&pp)?).replace('\n', "\r\n"))?;
     let proposals = tmp.join("proposals.json");
@@ -572,6 +639,7 @@ fn run_in(tmp: &Path) -> Result<Vec<Check>> {
     }
     checks.push(check_manifest(&root)?);
     checks.push(check_init_rerun(&root)?);
+    checks.push(check_rewind(&root)?);
     let fake = FakeEmbed::start(8, "POISON-MARKER", 0)?;
     checks.push(check_embed_client(&fake)?);
     checks.push(check_embed_retry(8)?);
@@ -581,6 +649,7 @@ fn run_in(tmp: &Path) -> Result<Vec<Check>> {
     checks.push(check_http(tmp, &fake)?);
     checks.push(check_integrity(tmp, &fake)?);
     checks.push(check_ingest_fatal(tmp)?);
+    checks.push(check_ingest_guards(tmp)?);
     checks.push(check_rerank(tmp, &fake)?);
     checks.push(check_hooks(&root, tmp)?);
     checks.push(check_board(&root, tmp)?);
@@ -599,7 +668,7 @@ pub fn run(keep: bool) -> Result<bool> {
         return Ok(false);
     }
     let tmp = temp_root();
-    fs::create_dir_all(&tmp)?;
+    fs::create_dir(&tmp)?;
     let outcome = run_in(&tmp);
     if !keep {
         let _ = fs::remove_dir_all(&tmp);

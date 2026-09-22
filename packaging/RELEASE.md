@@ -34,16 +34,16 @@ SIGN_IDENTITY="Developer ID Application: <name> (<TEAMID>)" NOTARY_PROFILE=<prof
 or, with a build keychain and an API key:
 
 ```
-SIGN_IDENTITY="Developer ID Application: <name> (<TEAMID>)" SIGN_KEYCHAIN=~/signing/build.keychain-db SIGN_KEYCHAIN_PASSWORD_FILE=~/signing/.keychain-pw NOTARY_KEY=~/.appstoreconnect/private_keys/AuthKey_<KEYID>.p8 NOTARY_KEY_ID=<KEYID> NOTARY_ISSUER=<issuer-uuid> sh packaging/release-macos.sh
+SIGN_IDENTITY="Developer ID Application: <name> (<TEAMID>)" SIGN_KEYCHAIN=<path to the build keychain> SIGN_KEYCHAIN_PASSWORD_FILE=<path to its password file> NOTARY_KEY=~/.appstoreconnect/private_keys/AuthKey_<KEYID>.p8 NOTARY_KEY_ID=<KEYID> NOTARY_ISSUER=<issuer-uuid> sh packaging/release-macos.sh
 ```
 
 Notarization uploads the dmg to Apple and leaves a submission against the account; everything before it is local.
 
-The script builds with the pinned toolchain, signs the binary with the hardened runtime and a timestamp, builds `Install kbkit.pkg` from it with `pkgbuild` (identifier `com.xetenet.kbkit`, installs `/usr/local/bin/kb` and `/usr/local/share/doc/kbkit/`), signs the package with the installer identity (`INSTALLER_IDENTITY`, derived from `SIGN_IDENTITY` when unset), notarizes and staples the package, lays the dmg window out through Finder (600 by 400, the package pinned under the arrow, `packaging/dmg/dmg-background.png` behind it), compresses the image, signs the dmg, notarizes and staples it, runs Gatekeeper's assessment on both, replaces the dmg's line in `SHA256SUMS`, and regenerates the downloads page with all three artifacts. Two notarization submissions per release: the package, so it verifies when copied out of the image, and the dmg. Nothing else is done by hand.
+The script builds with the pinned toolchain, signs the binary with the hardened runtime and a timestamp, builds `Install kbkit.pkg` from it with `pkgbuild` (identifier `com.xetenet.kbkit`, installs `/opt/kbkit/bin/kb`, `/opt/kbkit/share/doc/`, and `/etc/paths.d/kbkit`, which puts `kb` on the PATH of every new terminal; the package touches no directory a user might own, such as `/usr/local/bin`, because Installer applies the package's recorded ownership to existing directories), signs the package with the installer identity (`INSTALLER_IDENTITY`, derived from `SIGN_IDENTITY` when unset), notarizes and staples the package, lays the dmg window out through Finder (600 by 400, the package pinned under the arrow, `packaging/dmg/dmg-background.png` behind it), compresses the image, signs the dmg, notarizes and staples it, runs Gatekeeper's assessment on both, replaces the dmg's line in `SHA256SUMS`, and regenerates the downloads page with all three artifacts. Two notarization submissions per release: the package, so it verifies when copied out of the image, and the dmg. Nothing else is done by hand.
 
 To change the window picture, edit `packaging/dmg/make_background.swift` and run `swift packaging/dmg/make_background.swift packaging/dmg/dmg-background.png <fonts-dir>` on a Mac, where the fonts directory holds `SourceSerif4-Variable.ttf` and `Inter-Variable.ttf`. The picture is 1200 by 800 at 144 dpi, which Finder places as the 600 by 400 window.
 
-Uninstall: `sudo rm /usr/local/bin/kb`, `sudo rm -r /usr/local/share/doc/kbkit`, `sudo pkgutil --forget com.xetenet.kbkit`.
+Uninstall: `sudo rm -r /opt/kbkit /etc/paths.d/kbkit`, `sudo pkgutil --forget com.xetenet.kbkit`.
 
 4. Copy the merged `packaging/dist/<version>/` to wherever the downloads page is served; the page links each artifact by name in the same directory.
 
