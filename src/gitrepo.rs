@@ -118,3 +118,30 @@ pub fn index_modes(dir: &Path, files: &[&str]) -> Result<HashMap<String, String>
 pub fn last_commit_time(dir: &Path, rel: &str) -> Option<u64> {
     git_ok(dir, &["log", "-1", "--format=%ct", "--", rel]).ok().and_then(|s| s.trim().parse().ok())
 }
+
+pub fn is_executable_on_disk(p: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::metadata(p).map(|m| m.permissions().mode() & 0o111 != 0).unwrap_or(false)
+    }
+    #[cfg(not(unix))]
+    {
+        p.exists()
+    }
+}
+
+pub fn set_executable(p: &Path) -> Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mut perm = std::fs::metadata(p)?.permissions();
+        perm.set_mode(0o755);
+        std::fs::set_permissions(p, perm)?;
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = p;
+    }
+    Ok(())
+}

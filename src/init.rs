@@ -29,6 +29,9 @@ pub fn write_record(root: &Root, owner: &str, project: &str, force: bool) -> Res
             continue;
         }
         fs::write(&p, render(t.body, &vars)).with_context(|| format!("write {}", p.display()))?;
+        if t.executable {
+            gitrepo::set_executable(&p)?;
+        }
         written.push(t.path);
     }
     let attention = root.path(FILE_ATTENTION);

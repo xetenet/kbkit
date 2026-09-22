@@ -95,7 +95,9 @@ pub fn verify(root: &Root) -> Result<VerifyReport> {
         report.remotes = gitrepo::remotes(&root.dir)?;
         let modes = gitrepo::index_modes(&root.dir, &HOOK_FILES)?;
         for rel in HOOK_FILES {
-            if modes.get(rel).map(|m| m != "100755").unwrap_or(false) {
+            let index_bad = modes.get(rel).map(|m| m != "100755").unwrap_or(false);
+            let disk_bad = !gitrepo::is_executable_on_disk(&root.path(rel));
+            if index_bad || disk_bad {
                 report.hooks_not_executable.push(rel.to_string());
             }
         }
@@ -118,7 +120,7 @@ pub fn print_verify(r: &VerifyReport) {
         println!("  REMOTE     {rmt}");
     }
     for h in &r.hooks_not_executable {
-        println!("  HOOK-MODE  {h} is not executable in the git index");
+        println!("  HOOK-MODE  {h} is not executable in the git index or on disk");
     }
     if !r.repo {
         println!("verify: UNVERIFIED (not a git repository; the hook and no-remote controls do not exist here)");
