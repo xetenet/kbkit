@@ -154,7 +154,7 @@ pub fn source_tree(dir: &Path) -> Result<Manifest> {
             m.files.insert(top.to_string(), sha256_path(&p)?);
         }
     }
-    for sub in ["src", "templates"] {
+    for sub in ["src", "templates", "tests"] {
         let base = dir.join(sub);
         if !base.exists() {
             continue;

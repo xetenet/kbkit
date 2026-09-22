@@ -34,7 +34,7 @@ Requirements: git on PATH. Nothing else. There is no network access in any comma
 
 `MANIFEST.json` in the record lists the SHA-256 of every rule document and hook as installed. `kb verify` recomputes them and reports any file that changed. The manifest's own hash is printed at install and written into `STATE_BY_TOPIC.md` topic C, so the record carries a dated statement of what its rules were.
 
-For the source tree, `kb manifest source --dir <checkout>` prints a manifest over `src/`, `templates/`, `Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml`, `LICENSE`, and this README, and prints that manifest's hash to stderr. A release lists that hash. A checkout whose source-manifest hash matches is the code described here, complete.
+For the source tree, `kb manifest source --dir <checkout>` prints a manifest over `src/`, `templates/`, `tests/` (including the golden fixtures and their generator), `Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml`, `LICENSE`, and this README, and prints that manifest's hash to stderr. A release lists that hash. A checkout whose source-manifest hash matches is the code described here, complete.
 
 ## Quick start
 
