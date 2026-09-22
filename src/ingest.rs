@@ -10,6 +10,7 @@ use crate::chunk::chunk_blocks;
 use crate::embed::Embedder;
 use crate::ignore::IgnoreRules;
 use crate::kbtypes::{chunk_id, digest_bytes, digest_text, doc_id};
+use crate::mlog::{MerkleLog, LOG_FILE};
 use crate::paths::{display_path, now_utc, to_slash};
 use crate::reader::parse_text_bytes;
 use crate::store::{ChunkRec, Config, DocRec, Store, IGNORE_MANIFEST_FILE};
@@ -21,6 +22,7 @@ pub struct Opts {
     pub embed_url: Option<String>,
     pub embed_model: String,
     pub query_instruct: String,
+    pub rerank_url: Option<String>,
     pub retry_base_secs: u64,
 }
 
@@ -45,6 +47,8 @@ pub struct Report {
     pub embed_reused: usize,
     pub embed_failed: Vec<String>,
     pub embed_dim: Option<usize>,
+    pub log_entries: usize,
+    pub log_root: String,
     pub fatal: Option<String>,
     pub not_done: Vec<String>,
 }
@@ -148,7 +152,7 @@ pub fn run(root: &Path, opts: &Opts) -> Result<Report> {
         bm.add(cid, &c.text);
     }
 
-    let config = Config::new(opts.embed_url.as_deref(), opts.embed_url.as_ref().map(|_| opts.embed_model.as_str()), &opts.query_instruct);
+    let config = Config::new(opts.embed_url.as_deref(), opts.embed_url.as_ref().map(|_| opts.embed_model.as_str()), &opts.query_instruct, opts.rerank_url.as_deref());
     let mut vindex: Option<VectorIndex> = None;
     match &opts.embed_url {
         None => {
@@ -226,6 +230,24 @@ pub fn run(root: &Path, opts: &Opts) -> Result<Report> {
     store.save_config(&config)?;
     let manifest: Vec<serde_json::Value> = rules.manifest().into_iter().map(|(p, d)| serde_json::json!({ "path": p, "rule": d.rule, "file": d.file, "line": d.line, "kind": d.kind })).collect();
     store.write_json(IGNORE_MANIFEST_FILE, &manifest)?;
+    let cfg_hash = config.embed_config_hash();
+    let mut log = MerkleLog::open(&store.dir.join(LOG_FILE))?;
+    log.append("config", &serde_json::json!({ "root": report.root, "started": report.started, "embed_model": config.embed_model, "embed_url": config.embed_url, "code_version": config.code_version }), &cfg_hash)?;
+    for (path, rule) in &report.excluded {
+        log.append("ingest", &serde_json::json!({ "path": path, "excluded": true, "rule": rule }), &cfg_hash)?;
+    }
+    for u in &report.files_unreadable {
+        log.append("ingest", &serde_json::json!({ "path": u.split(": ").next().unwrap_or(u), "unparsed": true }), &cfg_hash)?;
+    }
+    for e in &report.files_empty {
+        log.append("ingest", &serde_json::json!({ "path": e, "chunks": 0 }), &cfg_hash)?;
+    }
+    for (path, d) in &docs {
+        log.append("ingest", &serde_json::json!({ "path": path, "doc_id": d.id, "hash": d.hash, "chunks": d.chunk_ids.len() }), &cfg_hash)?;
+    }
+    let (n, r) = log.verify()?;
+    report.log_entries = n;
+    report.log_root = r;
     store.save_report(&report)?;
     Ok(report)
 }
@@ -240,6 +262,7 @@ pub fn print(r: &Report) {
         Some(d) => println!("  dense      dim {d}  embedded {}  reused {}  failed {}", r.embedded, r.embed_reused, r.embed_failed.len()),
         None => println!("  dense      not built"),
     }
+    println!("  log        {} entries, root {}", r.log_entries, &r.log_root[..16.min(r.log_root.len())]);
     for (doc, ws) in r.doc_warnings.iter().take(20) {
         for w in ws {
             println!("  warning    {doc}: {}", w.split(':').next().unwrap_or(w));

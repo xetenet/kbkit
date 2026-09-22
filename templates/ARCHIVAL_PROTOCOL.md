@@ -12,7 +12,7 @@ Read this before editing any file in the record. Installed {{DATE}} by kbkit for
 | `STATE_LINEAGE.md` (file 4) | numbered `L<n>` entries | How {{OWNER}} arrived at each settled belief: the dated chain from prompt to landing. The genealogy, not the fact. |
 | `OTHER_PROJECTS.md` | registry | One pointer entry per venture that is not {{PROJECT}}: what it is, repo, where its own detailed store lives, standing rules, last-known status with a date. Rules a side project teaches go into file 2. Its detail does not. |
 
-`§0` at the top of file 1 is the quick-reference: the standing DO-NOT-SHIP checklist, the table of load-bearing identifiers that must never be confused, and a dated overall-status block. Read it at the start of every session; no hook injects it yet.
+`§0` at the top of file 1 is the quick-reference: the standing DO-NOT-SHIP checklist, the table of load-bearing identifiers that must never be confused, and a dated overall-status block. With the claude-code hooks installed, the session-start hook injects it, together with `ATTENTION.md` when that file is non-empty.
 
 ## 2. Filing rules
 
@@ -35,7 +35,7 @@ Rules that apply to every entry:
 
 If unsure where something belongs, file it under the most specific file 1 section that exists. File 2 and the index can be reconciled later; a fact that never reaches file 1 is the one way to lose it.
 
-**Cadence.** While actively working, at least one of the four files is updated at least every 4 hours. When {{OWNER}} signals they are stepping away, write the current state first, regardless of the clock. No hook enforces either yet.
+**Cadence.** While actively working, at least one of the four files is updated at least every 4 hours. When {{OWNER}} signals they are stepping away, write the current state first, regardless of the clock. The stop hook enforces the 4-hour clock; a time-boxed skip marker (`.kb-skip-until`, first line an RFC 3339 time) opts a session out until that time.
 
 ## 3. Rewind: git, allowlist-only, no remote
 
@@ -55,11 +55,11 @@ The pre-commit hook runs `kb lint --staged`: unresolved `§` and `L` references 
 
 ## 5. Migration of an existing log
 
-If notes already exist in chronological form, the reorganization is the first job and it is judgment work. No migration tool ships yet; do this by hand:
+If notes already exist in chronological form, the reorganization is the first job and it is judgment work. The tooling around it is not:
 
-1. Copy the original into `archive/` unchanged and record its SHA-256 in `STATE_BY_TOPIC.md` topic C. The original is never edited again.
+1. `kb migrate freeze <file>` copies the original into `archive/` and records its SHA-256 in `archive/FROZEN.json`; record the printed line in topic C. The original is never edited again and cannot be re-frozen with different content.
 2. File each fact into the four files, tagging migrated entries with a provenance pointer to the original line range, e.g. `[L120-134]`.
-3. Draw random passages from the frozen original. A second session or agent, never the one that migrated, checks each sampled passage landed and writes the miss count into topic C.
+3. `kb migrate sample <name> --n 40 --seed <s>` draws a deterministic sample of passages. A second session or agent, never the one that migrated, checks each one and records the result with `kb migrate verdict <name> --seed <s> --miss <numbers> --checker <who>`; the miss count is written by the tool.
 4. Fix every miss. Swap only when a fresh sample returns zero misses.
 
 ## 6. Views are never sources

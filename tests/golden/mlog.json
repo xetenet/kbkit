@@ -1,0 +1,70 @@
+{
+ "config_hash": "abababababababababababababababababababababababababababababababab",
+ "entries": [
+  {
+   "entry_hash": "ec44ebec3a93756765a634d7f67c1ab4a07660f4abe7147f9aac1e9e71cb9be7",
+   "kind": "config",
+   "mono": 10,
+   "payload": {
+    "a": 1,
+    "nested": {
+     "y": "é",
+     "z": [
+      1,
+      2
+     ]
+    }
+   },
+   "payload_hash": "415945d634fef709b3781ee5a65c2c1003662888a024dd8b6768ce84c6a0c5d5",
+   "seq": 0,
+   "wall_time": 1000
+  },
+  {
+   "entry_hash": "3cf0b645b055f995b4996dde50a94a2c9b768144a41528373184c5a37f59782a",
+   "kind": "ingest",
+   "mono": 20,
+   "payload": {
+    "chunks": 2,
+    "path": "x.md"
+   },
+   "payload_hash": "e47595ee8448c2268919cfb4f11f653da80be38673ee3cb320dd890dbe16a6de",
+   "seq": 1,
+   "wall_time": 1001
+  },
+  {
+   "entry_hash": "b3334c98704e00fbcb12887fc09d5f50b1cab39ba91829e88a5df8db4ec9d2a4",
+   "kind": "ingest",
+   "mono": 30,
+   "payload": {
+    "chunks": 0,
+    "excluded": true,
+    "path": "y.md"
+   },
+   "payload_hash": "8e8dc1fcf7b045dba272cfdcc4330ae49d496b1eeeade830d6d68d26b9f0da1d",
+   "seq": 2,
+   "wall_time": 1002
+  },
+  {
+   "entry_hash": "b064d33f4aedda25ecfe28864b4dd20d55a82f69d4ed227858356b11afdb0634",
+   "kind": "ingest",
+   "mono": 40,
+   "payload": {
+    "chunks": 5,
+    "path": "z.md"
+   },
+   "payload_hash": "9b15a571f2a0317e96fe215c6f8f89f417e19ceefe602250862b47984b044af2",
+   "seq": 3,
+   "wall_time": 1003
+  }
+ ],
+ "proof_seq1": [
+  "94c1f87196b26b54a1fd9604182380f6e3d4b87b389c2f3ee9fe44f5dc4d459f",
+  "09d7c8665d3e48c549bfdb871cec67003e67fc0431027a299f925ebde15a025f"
+ ],
+ "proof_seq3": [
+  "cd61cdbb1a35e5ed9f44159d4f3275290a42948d8e3eeae35ffebb35c7934db2",
+  "0d832284190745c1860c504568aa40617f0fad00d07ca7e90bf3b297700f5dae"
+ ],
+ "root": "dfac619b88e68bae3dc9d236c6c38ac86a7e808bdc6cda9687eea2673e9a3e48",
+ "size": 4
+}

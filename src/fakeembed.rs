@@ -30,6 +30,17 @@ fn handle(stream: &mut TcpStream, dim: usize, poison: &str, fail_first: &AtomicU
         return respond_json(stream, "503 Service Unavailable", &serde_json::json!({ "error": "warming up" }));
     }
     let json: serde_json::Value = serde_json::from_slice(&req.body).unwrap_or(serde_json::Value::Null);
+    if req.path.starts_with("/v1/rerank") {
+        let query = json["query"].as_str().unwrap_or("").to_lowercase();
+        let docs: Vec<String> = json["documents"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(|s| s.to_string())).collect()).unwrap_or_default();
+        if docs.iter().any(|d| d.contains(poison)) {
+            return respond_json(stream, "500 Internal Server Error", &serde_json::json!({ "error": "batch too large" }));
+        }
+        let mut scored: Vec<(usize, f64)> = docs.iter().enumerate().map(|(i, d)| (i, query.split_whitespace().filter(|w| d.to_lowercase().contains(*w)).count() as f64 - i as f64 * 0.01)).collect();
+        scored.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+        let results: Vec<serde_json::Value> = scored.iter().map(|(i, s)| serde_json::json!({ "index": i, "relevance_score": s })).collect();
+        return respond_json(stream, "200 OK", &serde_json::json!({ "results": results }));
+    }
     let inputs: Vec<String> = json["input"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(|s| s.to_string())).collect()).unwrap_or_default();
     if inputs.iter().any(|t| t.contains(poison)) {
         return respond_json(stream, "400 Bad Request", &serde_json::json!({ "error": "input too long" }));

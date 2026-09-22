@@ -64,10 +64,18 @@ Then read `WORKING_AGREEMENT.md`. It is short and it points at everything else.
 | `kb selftest [--keep]` | Builds a throwaway record in a temp directory and drives every control red and green. |
 | `kb git tag` | Tags HEAD `state-YYYY-MM-DD`. |
 | `kb git rewind <tag> <file>..` | Restores files from a day tag and commits the restore. Never resets. |
-| `kb ingest [--embed-url URL] [--embed-model M] [--query-instruct S]` | Indexes the root directory into `.kb/`: ignore rules, reader, chunker, lexical index, and the dense index when an endpoint is given (also `KB_EMBED_URL`). Every store file is written only after all reading and embedding succeeded, each through a temp file and rename. Exits non-zero if any file was unreadable or too large, any chunk failed to embed, or the endpoint died mid-run. |
+| `kb ingest [--embed-url URL] [--embed-model M] [--query-instruct S] [--rerank-url URL]` | Indexes the root directory into `.kb/`: ignore rules, reader, chunker, lexical index, and the dense index when an endpoint is given (also `KB_EMBED_URL`). Every store file is written only after all reading and embedding succeeded, each through a temp file and rename. Exits non-zero if any file was unreadable or too large, any chunk failed to embed, or the endpoint died mid-run. |
 | `kb search "<query>" [-k N] [--json] [--full]` | Literal, lexical, and dense arms fused; relevance labeled; verbatim passages with document, section, tier, and per-arm ranks. |
-| `kb serve [--stdio] [--http HOST:PORT] [--embed-url URL] [--no-embed]` | The six read-only tools over MCP on stdio (default) and/or plain HTTP on a local port, from one shared in-memory index. The embedding endpoint defaults to the one recorded at ingest (also `KB_EMBED_URL`). |
+| `kb serve [--stdio] [--http HOST:PORT] [--embed-url URL] [--rerank-url URL] [--no-embed]` | The six read-only tools over MCP on stdio (default) and/or plain HTTP on a local port, from one shared in-memory index. The embedding endpoint defaults to the one recorded at ingest (also `KB_EMBED_URL`). |
 | `kb explain <path>` | The `git check-ignore -v` answer for a path under the root: which `.kbignore` rule, file, and line decided it, in a sentence. |
+| `kb hook start\|stop\|compact --phase pre\|post` | The harness hooks as the binary: session-start injection of `§0` and `ATTENTION.md`, stop-blocking when all four state files are 4 hours stale (a `.kb-skip-until` marker opts out until its time), and the compaction guards. |
+| `kb hooks install --harness claude-code [--settings PATH]` | Adds the four hook entries to the harness settings file, idempotently, and reads them back before reporting success. `--harness git` prints what the git hooks already cover and exits non-zero for what they cannot. |
+| `kb board begin\|build\|commit\|live\|done\|block\|set\|rm\|show\|render\|claim\|release\|claims\|inbox\|reply\|seen\|session` | The live task board in `board.json`: threads with statuses, advisory file claims with expiry, the owner's inbox and the agent's reply, one HTML page from `render`. |
+| `kb sunset --session <id> [--repo PATH]... [--json]` | The close-out checklist: lint, filed within 4 hours, record committed and verified, board threads not left at building, claims released, each repo clean and pushed. Exits non-zero while a mechanical step fails; prints the judgment steps it cannot check. |
+| `kb doctor [--embed-url URL] [--rerank-url URL] [--settings PATH] [--json]` | Environment and store health: git, record verify and cadence, index consistency, Merkle log, floor, embedding and rerank endpoints, disk, RAM, harness hooks, no remote. |
+| `kb migrate freeze <file>` / `sample <name> --n N --seed S` / `verdict <name> --seed S --miss 2,7 --checker <who>` | The migration scaffold: freeze an original under `archive/` with its hash, draw a deterministic sample for an independent checker, record the miss count. |
+| `kb registrar run [--deep] --transcripts DIR... --model-url URL [--model M]` / `apply <proposals.json>` | The daily record-keeping role: coherence via lint, harvest of recent transcripts, model proposals validated by lint before they land, rejects written where apply cannot read them, a dated report ending with NOT checked this run. |
+| `kb log verify` / `kb log proof <seq>` | Verify the append-only ingest log's hash chain and Merkle root; print an inclusion proof for one entry. |
 
 `--root <dir>` or `KB_ROOT` selects the record; the default is the current directory.
 
@@ -220,19 +228,59 @@ Why: this is the one surface reachable by text a model was handed by a document,
 What: `kb serve --stdio` speaks MCP over newline-delimited JSON-RPC on stdin and stdout for Claude Code and any MCP client: initialize, tools list, tools call, ping. `kb serve --http 127.0.0.1:7378` exposes the same six tools to models that speak plain HTTP: `GET /health`, `GET /tools`, `POST /tools/<name>` with a JSON body of arguments. Both can run at once. `httpsrv` is the request reader, responder, and accept loop both the API and the fake embedding server share: a read timeout, an 8 KiB header cap, a 1 MiB body cap, one thread per connection with panics contained, and a Host check that answers 421 to anything but localhost or the bound address.
 Why: local models and agent runtimes do not all speak MCP, and two transports over one tool table costs less than a second tool table. Every tool is annotated read-only, and the control behind the annotation is that no write path exists in the service module.
 
+### `hooks`
+
+What: the three harness guards as the binary. Session start emits the record's `§0` block verbatim plus `ATTENTION.md` when it is non-empty; stop blocks when the newest state file is 4 hours old unless `.kb-skip-until` names a future time; compaction adds the UNFILED STATE demand before and the re-file instruction after. `kb hooks install` writes the four entries into the harness settings file, skips any already present, and reads the file back before it reports success.
+Why: a rule aimed at a model is a request; a hook is a control. The install reads back because a settings key written to the wrong place is a change that did not happen.
+
+### `board`
+
+What: threads keyed by session and id with a closed status set, advisory file claims that expire, an inbox of the owner's unread responses and chat requests, the agent's reply, and a single HTML render. Housekeeping such as reply and seen never bumps a thread's date.
+Why: work that other sessions cannot see is work they will redo or collide with. Claims are advisory because a hard lock held by a crashed session is worse than a loud warning.
+
+### `sunset`
+
+What: the close-out checklist as code for the steps code can check, and as a printed list for the ones it cannot.
+Why: a sunset that records only successes is how the next session repeats the failure, and the steps most often skipped, releasing claims and naming the pushed branch, are exactly the mechanical ones.
+
+### `doctor`
+
+What: one table of checks with statuses OK, WARN, MISSING, DRIFT, FAIL, UNCALIBRATED, NOT CONFIGURED, and UNVERIFIED, over git, the record, the store's three indexes and log, the floor, both model endpoints, disk, RAM, the harness hooks, and the no-remote rule. Exits non-zero on a failing check.
+Why: an install has to be gated on what is actually present. UNVERIFIED is printed where a measurement could not be taken rather than a guess.
+
+### `migrate`
+
+What: freeze an original under `archive/` with its hash recorded, refuse to re-freeze different content under the same name, draw a deterministic seeded sample of passages of at least the block minimum, and record a verdict with the miss numbers and the checker's name.
+Why: reorganizing a chronological log is where a model veers most. The tool cannot do the filing, but it can make the original immutable, the sample reproducible, and the miss count something a second session writes rather than the migrating one.
+
+### `registrar`
+
+What: the daily role. Coherence is `kb lint`. Harvest reads text files newer than the window from the transcript directories, caps the bundle, and asks an OpenAI-compatible chat endpoint for a JSON array of proposals, each an anchor line and one dated bullet. `apply` inserts a proposal only if the anchor matches exactly one line, runs lint, and on any error restores the file and writes the proposal to `registrar/rejected/`, a directory `apply` refuses to read from. Every report ends with NOT checked this run.
+Why: the failure mode of a knowledge base is stale truth. The model may only propose; the record accepts what lint accepts, and a rejected proposal cannot be re-fed through the same door.
+
+### `mlog`
+
+What: an append-only JSON-lines log with a hash chain and an RFC 6962 Merkle tree, a port of kbforge's log with the same entry-hash layout, payload canonicalization, leaf and node prefixes, and inclusion proofs. Ingest writes one `config` entry per run and one `ingest` entry per file offered, including the excluded and unreadable ones. `verify` stops at the first broken link rather than counting past it.
+Why: the corpus is what survived ingest, not what was offered, and a log that can be edited in place cannot say which. The golden generates a log with kbforge's Python under fixed clocks and compares every entry hash, the root, and two inclusion proofs.
+
+### `rerank`
+
+What: a client for the llama.cpp `/v1/rerank` endpoint, batched by count and by estimated tokens, with results re-indexed rather than read in order because the endpoint returns them sorted. In `kb_search` the fused pool of at least forty is re-scored, literal hits stay on top, the rerank score becomes the floor's preferred arm, and a failed call degrades loudly with the fused order kept.
+Why: a cross-encoder reads the query and the passage together, which is the one arm that can tell "about Paris" from "answers this question about Paris". Zipping its sorted output against the input order attaches the best score to the first document, a ranking that is wrong in a way that looks entirely reasonable.
+
+### `packaging`
+
+What: `packaging/release.sh` builds the Windows binary, builds the Linux binary inside WSL from a clean copy, zips and tars them with the README and license, writes `SHA256SUMS`, a release manifest carrying the source-manifest hash, and `downloads.html`. `packaging/release-macos.sh` runs on a Mac and signs with the hardened runtime, builds the dmg, notarizes and waits, staples, validates, and regenerates the page. `packaging/RELEASE.md` is the runbook.
+Why: the source manifest is the identity; the artifacts are derived. The page lists the dmg as not built until the Mac step runs rather than omitting it.
+
 ## Not built yet
 
-These are on the plan and are not in the binary. The rule documents `kb init` writes say so where they would otherwise assume them.
+These are on the plan and are not in the binary or the scripts.
 
-- **Harness hooks as the binary.** `kb hook start|stop|compact` for session-start injection of `§0` and `ATTENTION.md`, stop-blocking when all four state files are stale past 4 hours with a time-boxed skip marker, and compaction guards that demand an UNFILED STATE section. Installed per harness with `kb hooks install --harness claude-code`; other harnesses get the git-hook substitute and an UNVERIFIED line for what it cannot cover. Until then the working agreement says the cadence is on the operator.
-- **Board.** `kb board` threads, statuses, advisory file claims with expiry, inbox and reply, rendered as one local HTML page.
-- **Sunset.** `kb sunset` walking the seven steps and refusing the closing report until each is answered.
-- **Registrar.** `kb registrar run [--deep]` producing the harvest bundle, calling a local model, validating every proposal with lint before applying, writing rejects to a directory the apply step cannot read, ending every report with NOT checked this run.
-- **Migrate.** `kb migrate freeze` and `kb migrate sample` for reorganizing an existing chronological log with a frozen original and a tool-written miss count.
-- **Doctor.** `kb doctor` checking git, the model runtime, model files by hash, disk, RAM, and the harness before install.
-- **Retrieval extras.** The engine covers ingestion, lexical and dense search, fusion, the floor, and the six-tool access point over MCP and HTTP. Not ported from kbforge: the cross-encoder reranker, the Merkle ingest log, PDF and EPUB and email readers, the privilege quarantine, the topical constraint's calibrated threshold, and floor calibration tooling with a fixture. `kb doctor` will report the embedding endpoint and model by hash when it exists.
-- **Models and minimum spec.** An embedding model and a small instruct model, pinned by file hash after a bench on real corpus. Until that bench runs the spec line is UNVERIFIED and the manifest carries no model entries.
-- **Packaging and the downloads list.** A notarized macOS dmg, a Windows zip, a Linux tarball, each hashed, plus this README and the source-manifest hash, all reachable from one downloads page.
+- **The macOS dmg itself.** The script that builds, signs, notarizes, and staples it is written and documented in `packaging/RELEASE.md`; it needs a Mac with the signing identity and a notary profile. Until it runs, the downloads page lists the dmg as not built.
+- **Floor calibration tooling.** A `floor.json` written by kbforge's calibrator is read as is; no calibrator is ported and no calibration fixture exists.
+- **PDF, EPUB, and email readers; the privilege quarantine; the signal extractors.** Left out on purpose; the record is Markdown and text.
+- **The registrar's reading half.** The staleness hunt and contradiction sweep need a reader; the tool does the coherence check, the harvest, and the validated apply, and says so in every report.
 
 ## License
 

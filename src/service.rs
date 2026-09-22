@@ -10,7 +10,9 @@ use crate::floor::{Floor, Verdict};
 use crate::focus::{self, Constraint, Op};
 use crate::fusion::{fuse, literal_ids};
 use crate::kbtypes::{chunk_id, digest_bytes};
+use crate::mlog::{MerkleLog, LOG_FILE};
 use crate::paths::display_path;
+use crate::rerank::Reranker;
 use crate::store::{ChunkRec, DocRec, Store};
 use crate::vindex::{unit, VectorIndex};
 
@@ -74,6 +76,8 @@ pub fn note(code: &str, args: &[&dyn std::fmt::Display]) -> String {
         "timeline_coverage" => format!("TIMELINE COVERAGE: only {} of {} searchable chunks carry a date, so this timeline arranges that subset and nothing more. A thin timeline is NOT a thin corpus -- the other {} chunks are fully searchable by kb_search and simply carry no extractable date.", a(0), a(1), a(2)),
         "timeline_truncated" => format!("Showing the first {} of {} chunks whose event_date falls in the requested range, ascending. The remaining {} are in range and not shown; narrow start/end to reach them.", a(0), a(1), a(2)),
         "integrity_failed" => format!("INTEGRITY: {} chunk(s) in this store no longer hash to their own id; their text was altered after ingest. They are served with integrity_verified=false and must not be quoted as the source.", a(0)),
+        "rerank_failed" => "DEGRADED: these results were NOT reordered by the cross-encoder; it failed for this query. They are in fused retrieval order, which is a weaker ranking. Treat the ordering as approximate and read further down the list than you otherwise would.".to_string(),
+        "reranked" => format!("The top {} results were re-scored by a cross-encoder that read the query and each passage together; its score is arm_scores.rerank and decided the final order below any literal matches.", a(0)),
         other => unreachable!("unknown note code {other}"),
     };
     format!("[{code}] {text}")
@@ -94,8 +98,10 @@ pub struct KnowledgeServer {
     vindex: Option<VectorIndex>,
     vindex_refused: Option<String>,
     embedder: Option<Embedder>,
+    reranker: Option<Reranker>,
     floor: Floor,
     ingest_report: Option<Value>,
+    log_head: Option<(usize, String)>,
 }
 
 fn echo(s: &str) -> String {
@@ -111,7 +117,7 @@ fn short(e: &dyn std::fmt::Display) -> String {
 }
 
 impl KnowledgeServer {
-    pub fn open(root: &Path, embedder: Option<Embedder>) -> Result<Self> {
+    pub fn open(root: &Path, embedder: Option<Embedder>, reranker: Option<Reranker>) -> Result<Self> {
         let store = Store::at(root);
         if !store.exists() {
             bail!("{} has no .kb/chunks.json; run `kb ingest` there first", root.display());
@@ -162,6 +168,7 @@ impl KnowledgeServer {
             (None, None)
         };
         let floor = Floor::load(&store.floor_path())?;
+        let log_head = MerkleLog::open(&store.dir.join(LOG_FILE)).ok().filter(|l| l.size() > 0).map(|l| (l.size(), l.root()));
         let name = format!("kbkit:{}", root.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "record".into()));
         Ok(KnowledgeServer {
             name,
@@ -178,8 +185,10 @@ impl KnowledgeServer {
             vindex,
             vindex_refused,
             embedder,
+            reranker,
             floor,
             ingest_report: store.load_report(),
+            log_head,
         })
     }
 
@@ -198,7 +207,7 @@ impl KnowledgeServer {
         } else {
             json!("no embedding endpoint was supplied to the server")
         };
-        json!({ "mode": if dense { "hybrid" } else { "lexical-only" }, "dense": dense, "lexical": self.lexical.is_some(), "dense_unavailable_reason": reason })
+        json!({ "mode": if dense { "hybrid" } else { "lexical-only" }, "dense": dense, "lexical": self.lexical.is_some(), "rerank": self.reranker.is_some(), "dense_unavailable_reason": reason })
     }
 
     fn dense_notes(&self, notes: &mut Vec<String>) {
@@ -418,7 +427,29 @@ impl KnowledgeServer {
         };
         let terms = tokenise(&clean);
         let literal = literal_ids(&clean, self.candidates_containing(&terms, &eligible), k);
-        let hits = fuse(dense_hits.as_deref(), Some(&lexical_hits), &literal, k);
+        let pool = if self.reranker.is_some() { k.max(40) } else { k };
+        let mut hits = fuse(dense_hits.as_deref(), Some(&lexical_hits), &literal, pool);
+        if let Some(rr) = &self.reranker {
+            let texts: Vec<String> = hits.iter().map(|h| self.chunks.get(&h.id).map(|c| c.text.clone()).unwrap_or_default()).collect();
+            let (order, report) = rr.rerank(&clean, &texts);
+            if report.failed {
+                notes.push(note("rerank_failed", &[]));
+            } else {
+                for (i, s) in &order {
+                    hits[*i].arm_scores.insert("rerank".into(), *s);
+                }
+                let literal_first: Vec<crate::fusion::Hit> = hits.iter().filter(|h| h.literal).cloned().collect();
+                let mut rest: Vec<crate::fusion::Hit> = order.iter().filter(|(i, _)| !hits[*i].literal).map(|(i, _)| hits[*i].clone()).collect();
+                for (pos, h) in rest.iter_mut().enumerate() {
+                    h.arm_ranks.insert("rerank".into(), pos + 1);
+                }
+                let mut merged = literal_first;
+                merged.extend(rest);
+                hits = merged;
+                notes.push(note("reranked", &[&report.scored]));
+            }
+            hits.truncate(k);
+        }
         let mut results: Vec<Value> = hits.iter().filter_map(|h| self.render(&h.id, Some(h.fused), Some(&h.arm_ranks), Some(&h.arm_scores))).collect();
         let promoted = hits.iter().filter(|h| h.literal).count();
         if promoted > 0 {
@@ -505,6 +536,7 @@ impl KnowledgeServer {
         json!({
             "store": self.store_dir,
             "snapshot": self.snapshot,
+            "log": self.log_head.as_ref().map(|(n, r)| json!({ "entries": n, "root": r })).unwrap_or(Value::Null),
             "built_utc": self.ingest_report.as_ref().and_then(|r| r.get("started").cloned()).unwrap_or(Value::Null),
             "config_hash": self.config_hash,
             "documents": listed,

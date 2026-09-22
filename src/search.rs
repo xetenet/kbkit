@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use crate::embed::{Embedder, DEFAULT_MODEL};
+use crate::rerank::Reranker;
 use crate::service::KnowledgeServer;
 use crate::store::Store;
 
@@ -35,18 +36,19 @@ pub struct Answer {
     pub notes: Vec<String>,
 }
 
-pub fn open(root: &Path, embed_url: Option<String>, no_embed: bool) -> Result<KnowledgeServer> {
+pub fn open(root: &Path, embed_url: Option<String>, rerank_url: Option<String>, no_embed: bool) -> Result<KnowledgeServer> {
     let config = Store::at(root).load_config()?;
     let url = if no_embed { None } else { embed_url.or(config.embed_url.clone()) };
     let embedder = url.map(|u| Embedder::new(&u, config.embed_model.as_deref().unwrap_or(DEFAULT_MODEL), &config.query_instruct).for_queries());
-    KnowledgeServer::open(root, embedder)
+    let reranker = rerank_url.or(config.rerank_url.clone()).map(|u| Reranker::new(&u, None));
+    KnowledgeServer::open(root, embedder, reranker)
 }
 
 pub fn run(root: &Path, query: &str, opts: &Opts) -> Result<Answer> {
     if opts.k == 0 {
         bail!("k must be positive");
     }
-    let server = open(root, None, false)?;
+    let server = open(root, None, None, false)?;
     let out = server.kb_search(query, opts.k as i64)?;
     let passages = out["results"]
         .as_array()

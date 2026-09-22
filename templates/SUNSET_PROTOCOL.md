@@ -4,7 +4,7 @@
 
 A sunset is not done when the summary is written. It is done when another session, or {{OWNER}} next week, can find the work without asking anyone.
 
-Walk these steps in order; no tool enforces them yet.
+`kb sunset --session <id>` checks the mechanical steps (lint, filed within 4 hours, record committed and verified, board threads not left at building, claims released, each `--repo` clean and pushed) and refuses to pass while one fails; the judgment steps it prints are yours.
 
 ## 1. Record
 

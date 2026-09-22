@@ -52,10 +52,12 @@ pub struct Config {
     pub embed_model: Option<String>,
     #[serde(default)]
     pub query_instruct: String,
+    #[serde(default)]
+    pub rerank_url: Option<String>,
 }
 
 impl Config {
-    pub fn new(embed_url: Option<&str>, embed_model: Option<&str>, query_instruct: &str) -> Self {
+    pub fn new(embed_url: Option<&str>, embed_model: Option<&str>, query_instruct: &str, rerank_url: Option<&str>) -> Self {
         Config {
             code_version: env!("CARGO_PKG_VERSION").to_string(),
             tokeniser: TOKENISER_VERSION.to_string(),
@@ -65,6 +67,7 @@ impl Config {
             embed_url: embed_url.map(|s| s.to_string()),
             embed_model: embed_model.map(|s| s.to_string()),
             query_instruct: query_instruct.to_string(),
+            rerank_url: rerank_url.map(|s| s.to_string()),
         }
     }
 

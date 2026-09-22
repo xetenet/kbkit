@@ -219,6 +219,29 @@ fn date_extraction_matches_kbforge() {
 }
 
 #[test]
+fn merkle_log_matches_kbforge() {
+    use kbkit::mlog::MerkleLog;
+    let g = golden("mlog.json");
+    let cfg = g["config_hash"].as_str().unwrap();
+    let td: PathBuf = std::env::temp_dir().join(format!("kbkit-mlog-golden-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&td);
+    fs::create_dir_all(&td).unwrap();
+    let mut log = MerkleLog::open(&td.join("log.jsonl")).unwrap();
+    for e in g["entries"].as_array().unwrap() {
+        let got = log.append_with(e["kind"].as_str().unwrap(), &e["payload"], cfg, e["wall_time"].as_i64().unwrap(), e["mono"].as_i64().unwrap()).unwrap();
+        assert_eq!(got.payload_hash, e["payload_hash"].as_str().unwrap(), "payload hash seq {}", e["seq"]);
+        assert_eq!(got.entry_hash, e["entry_hash"].as_str().unwrap(), "entry hash seq {}", e["seq"]);
+    }
+    assert_eq!(log.size() as u64, g["size"].as_u64().unwrap());
+    assert_eq!(log.root(), g["root"].as_str().unwrap());
+    assert_eq!(log.inclusion_proof(1).unwrap(), strs(&g["proof_seq1"]));
+    assert_eq!(log.inclusion_proof(3).unwrap(), strs(&g["proof_seq3"]));
+    let reopened = MerkleLog::open(&td.join("log.jsonl")).unwrap();
+    assert_eq!(reopened.verify().unwrap().1, g["root"].as_str().unwrap());
+    let _ = fs::remove_dir_all(&td);
+}
+
+#[test]
 fn ignore_rules_match_kbforge() {
     let g = golden("ignore.json");
     let td: PathBuf = std::env::temp_dir().join(format!("kbkit-ignore-golden-{}", std::process::id()));
