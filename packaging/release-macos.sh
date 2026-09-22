@@ -8,6 +8,14 @@ if [ -z "${NOTARY_PROFILE:-}" ] && { [ -z "${NOTARY_KEY:-}" ] || [ -z "${NOTARY_
 fi
 KEYCHAIN_ARG=""
 RESTORE_KEYCHAINS=""
+STAGE=""
+cleanup() {
+  [ -n "$STAGE" ] && rm -rf "$STAGE"
+  if [ -n "$RESTORE_KEYCHAINS" ]; then
+    security list-keychains -d user -s $RESTORE_KEYCHAINS 2>/dev/null || true
+  fi
+}
+trap cleanup EXIT
 if [ -n "${SIGN_KEYCHAIN:-}" ]; then
   [ -f "$SIGN_KEYCHAIN" ] || { echo "SIGN_KEYCHAIN $SIGN_KEYCHAIN does not exist" >&2; exit 1; }
   if [ -n "${SIGN_KEYCHAIN_PASSWORD_FILE:-}" ]; then
@@ -20,7 +28,7 @@ if [ -n "${SIGN_KEYCHAIN:-}" ]; then
   security list-keychains -d user -s "$SIGN_KEYCHAIN" $RESTORE_KEYCHAINS
   KEYCHAIN_ARG="--keychain $SIGN_KEYCHAIN"
 fi
-security find-identity -v -p codesigning $KEYCHAIN_ARG 2>/dev/null | grep -Fq "$SIGN_IDENTITY" || { echo "identity '$SIGN_IDENTITY' is not visible; over ssh the login keychain is locked, so point SIGN_KEYCHAIN at a dedicated build keychain that holds it" >&2; exit 1; }
+security find-identity -v -p codesigning ${SIGN_KEYCHAIN:-} 2>/dev/null | grep -Fq "$SIGN_IDENTITY" || { echo "identity '$SIGN_IDENTITY' is not visible; over ssh the login keychain is locked, so point SIGN_KEYCHAIN at a dedicated build keychain that holds it" >&2; exit 1; }
 git rev-parse --git-dir >/dev/null 2>&1 || { echo "not a git checkout; release from a clone that carries the tag" >&2; exit 1; }
 if [ -n "$(git status --porcelain)" ]; then
   echo "working tree is dirty; check out the release commit cleanly first" >&2
@@ -43,13 +51,6 @@ RECORDED_TAG=$(python3 -c "import json;print(json.load(open('$OUT/RELEASE-MANIFE
 (cd "$OUT" && grep -E "kbkit-$VERSION-(windows|linux)-" SHA256SUMS | shasum -a 256 -c -) || { echo "the copied Windows or Linux artifact does not match SHA256SUMS; copy packaging/dist/$VERSION/ again" >&2; exit 1; }
 STAGE="$OUT/macos-stage"
 DMG="$OUT/kbkit-$VERSION-macos-arm64.dmg"
-cleanup() {
-  rm -rf "$STAGE"
-  if [ -n "$RESTORE_KEYCHAINS" ]; then
-    security list-keychains -d user -s $RESTORE_KEYCHAINS 2>/dev/null || true
-  fi
-}
-trap cleanup EXIT
 PIN=$(grep -m1 'channel' rust-toolchain.toml | sed -E 's/.*"([^"]+)".*/\1/')
 ACTUAL=$(rustc --version | awk '{print $2}')
 [ "$ACTUAL" = "$PIN" ] || { echo "rustc $ACTUAL is not the pinned $PIN" >&2; exit 1; }
