@@ -99,7 +99,14 @@ codesign --force --options runtime --timestamp $KEYCHAIN_ARG --sign "$SIGN_IDENT
 codesign --verify --strict --verbose=2 "$PKGROOT/opt/kbkit/bin/kb"
 PKG="$STAGE/dmg/Install kbkit.pkg"
 mkdir -p "$STAGE/dmg/.background"
-pkgbuild --root "$PKGROOT" --identifier com.xetenet.kbkit --version "$VERSION" --install-location / --ownership recommended $KEYCHAIN_ARG --sign "$INSTALLER_IDENTITY" "$PKG"
+pkgbuild --root "$PKGROOT" --identifier com.xetenet.kbkit --version "$VERSION" --install-location / --ownership recommended "$STAGE/unsigned.pkg"
+python3 packaging/pkg_owner.py "$STAGE/unsigned.pkg" "$STAGE/normalized.pkg"
+productsign $KEYCHAIN_ARG --sign "$INSTALLER_IDENTITY" "$STAGE/normalized.pkg" "$PKG"
+xar -t --dump-toc="$STAGE/toc.xml" -f "$PKG" >/dev/null
+if grep -oE "<user>[^<]*</user>" "$STAGE/toc.xml" | grep -qv "<user>root</user>"; then
+  echo "the package archive records an owner other than root" >&2
+  exit 1
+fi
 pkgutil --check-signature "$PKG"
 notarize "$PKG"
 spctl --assess --type install --verbose=2 "$PKG"
