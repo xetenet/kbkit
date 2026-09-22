@@ -12,6 +12,7 @@ use crate::paths::{to_slash, Root, FILE_MANIFEST, RULE_FILES};
 #[derive(Serialize, Deserialize, Default, Clone)]
 pub struct Manifest {
     pub kbkit_version: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub generated_at: String,
     pub files: BTreeMap<String, String>,
     #[serde(default)]
@@ -143,7 +144,7 @@ pub fn print_verify(r: &VerifyReport) {
 pub fn source_tree(dir: &Path) -> Result<Manifest> {
     let mut m = Manifest {
         kbkit_version: env!("CARGO_PKG_VERSION").to_string(),
-        generated_at: now(),
+        generated_at: String::new(),
         files: BTreeMap::new(),
         frozen: BTreeMap::new(),
     };
