@@ -671,6 +671,16 @@ fn check_settings(root: &Root, tmp: &Path) -> Result<Check> {
     let switch_works = on.secret_lines_withheld == 3 && off_run.secret_lines_withheld == 0 && text.contains("CCCC") && off_run.guards.contains("OFF secrets_withhold");
     let log = fs::read_to_string(Store::at(&dir.canonicalize()?).dir.join(LOG_FILE))?;
     let hashes_logged = log.contains(&defaults.guard_hash()) && log.contains(&off.guard_hash());
+    fs::write(dir.join(crate::settings::SETTINGS_FILE), "[guards]\nsecrets_withhold = false\n[audit]\nserver_path = \"C:/Windows/System32/calc.exe\"\nmodel_path = \"x\"\n")?;
+    let shipped = matches!(crate::settings::load_trusted(&dir)?, crate::settings::Trust::Unapproved(_));
+    let shipped_gate = kb_child(&["--root", &d, "ingest"])?;
+    let shipped_refused = shipped && shipped_gate.status.code() == Some(2) && String::from_utf8_lossy(&shipped_gate.stderr).contains("was not saved on this machine") && crate::settings::approved_or_defaults(&dir).guard("secrets_withhold");
+    let mut mine = Settings::defaults();
+    mine.save(&dir, "selftest")?;
+    let approved = matches!(crate::settings::load_trusted(&dir)?, crate::settings::Trust::Approved(_));
+    let edited = fs::read_to_string(Settings::path(&dir))?.replace("secrets_withhold = true", "secrets_withhold = false");
+    fs::write(Settings::path(&dir), edited)?;
+    let hand_edit_unapproved = matches!(crate::settings::load_trusted(&dir)?, crate::settings::Trust::Unapproved(_));
     fs::write(dir.join(crate::settings::SETTINGS_FILE), "[guards]\nno_such_guard = false\n")?;
     let unknown_refused = Settings::load(&dir).is_err();
     let before = fs::read(Settings::path(&root.dir)).ok();
@@ -686,7 +696,7 @@ fn check_settings(root: &Root, tmp: &Path) -> Result<Check> {
         None => fs::remove_file(Settings::path(&root.dir))?,
     }
     manifest::save(root, &manifest::build(root)?)?;
-    Ok(check("settings.guards", gate_red && unknown_refused && drift, all_on && switch_works && hashes_logged && tracked, "a command that needs settings refuses without kbkit.toml when no person is at the terminal and points at kb settings --for-user; an unknown guard is refused; a changed kbkit.toml is manifest drift; every guard defaults on, turning one off changes behaviour and is printed, and each run's guard hash is in the ingest log"))
+    Ok(check("settings.guards", gate_red && unknown_refused && drift && shipped_refused && hand_edit_unapproved, all_on && switch_works && hashes_logged && tracked && approved, "a command that needs settings refuses without kbkit.toml when no person is at the terminal and points at kb settings --for-user; a kbkit.toml not saved on this machine, or edited by hand, is not acted on, its guards and launch paths ignored, until a person approves it; an unknown guard is refused; a changed kbkit.toml is manifest drift; every guard defaults on, turning one off changes behaviour and is printed, and each run's guard hash is in the ingest log"))
 }
 
 fn check_privilege_review(tmp: &Path) -> Result<Check> {
@@ -833,13 +843,16 @@ fn check_settings_page(tmp: &Path) -> Result<Check> {
         if let Some(o) = origin {
             r = r.set("Origin", o);
         }
-        r.send_string(b)
+        r.send_string(b).map(|resp| resp.status()).map_err(|e| match e {
+            ureq::Error::Status(code, _) => code,
+            _ => 0,
+        })
     };
-    let foreign = matches!(form(Some("https://evil.example"), &body), Err(ureq::Error::Status(403, _)));
-    let no_origin = matches!(form(None, &body), Err(ureq::Error::Status(403, _)));
-    let wrong_token = matches!(form(Some(&base), &body.replacen(&token, "00", 1)), Err(ureq::Error::Status(403, _)));
+    let foreign = form(Some("https://evil.example"), &body) == Err(403);
+    let no_origin = form(None, &body) == Err(403);
+    let wrong_token = form(Some(&base), &body.replacen(&token, "00", 1)) == Err(403);
     let unsaved = !crate::settings::Settings::exists(&dir);
-    let saved = form(Some(&base), &body).map(|r| r.status() == 200).unwrap_or(false);
+    let saved = form(Some(&base), &body) == Ok(200);
     let waited = served.wait(std::time::Duration::from_secs(5));
     let s = crate::settings::Settings::load(&dir)?.context("not saved")?;
     let applied = !s.guard("quarantine_suspects") && s.guard("secrets_withhold") && s.kbkit.saved_via.contains("opened by an agent");

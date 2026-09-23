@@ -102,6 +102,8 @@ pub enum Cmd {
     #[command(about = "Open the settings page on this machine, with every setting and its explanation")]
     Settings {
         #[arg(long)]
+        approve: bool,
+        #[arg(long)]
         for_user: bool,
         #[arg(long)]
         no_open: bool,
@@ -348,8 +350,19 @@ pub enum LogCmd {
 }
 
 fn chosen(root: &Root) -> Result<crate::settings::Settings> {
-    if let Some(s) = crate::settings::Settings::load(&root.dir)? {
-        return Ok(s);
+    use crate::settings::Trust;
+    match crate::settings::load_trusted(&root.dir)? {
+        Trust::Approved(s) => return Ok(s),
+        Trust::Unapproved(s) => {
+            if !crate::settings::is_interactive() {
+                bail!(crate::settings::unapproved_offer(&root.dir));
+            }
+            if approve_at_terminal(&root.dir, &s)? {
+                return Ok(s);
+            }
+            bail!("kbkit.toml not approved; nothing done");
+        }
+        Trust::Missing => {}
     }
     if !crate::settings::is_interactive() {
         bail!(crate::settings::first_run_offer(&root.dir));
@@ -362,6 +375,36 @@ fn chosen(root: &Root) -> Result<crate::settings::Settings> {
     let mut s = a.settings;
     s.save(&root.dir, "first-run setup at a terminal")?;
     Ok(s)
+}
+
+fn approve_at_terminal(root: &std::path::Path, s: &crate::settings::Settings) -> Result<bool> {
+    println!("kbkit.toml in {} was not saved on this machine, or was edited by hand.", crate::paths::display_path(root));
+    println!("  {}", s.guard_line());
+    for (what, l) in [("audit", &s.audit), ("embed_launch", &s.embed_launch)] {
+        if !l.server_path.trim().is_empty() {
+            println!("  {what} would start the program {} with the model {}", crate::paths::printable_line(&l.server_path), crate::paths::printable_line(&l.model_path));
+        }
+        if !l.url.trim().is_empty() {
+            println!("  {what} would send documents to {}", crate::paths::printable_line(&l.url));
+        }
+    }
+    for u in [&s.endpoints.embed_url, &s.endpoints.rerank_url] {
+        if !u.trim().is_empty() {
+            println!("  queries would go to {}", crate::paths::printable_line(u));
+        }
+    }
+    println!("  {} match(es) cleared and {} marked privileged", s.privilege.cleared.len(), s.privilege.marked.len());
+    print!("Approve these settings for this machine? [y/N] ");
+    std::io::Write::flush(&mut std::io::stdout())?;
+    let mut a = String::new();
+    std::io::BufRead::read_line(&mut std::io::stdin().lock(), &mut a)?;
+    if matches!(a.trim().to_lowercase().as_str(), "y" | "yes") {
+        crate::settings::approve(root)?;
+        println!("approved");
+        Ok(true)
+    } else {
+        Ok(false)
+    }
 }
 
 fn probe_embed(url: &str) -> std::result::Result<String, String> {
@@ -527,7 +570,12 @@ pub fn run(cli: Cli) -> Result<i32> {
     let root = Root::resolve(cli.root)?;
     match cli.cmd {
         Cmd::Init { owner, project, force, no_selftest } => {
-            let settings = if crate::settings::Settings::exists(&root.dir) { None } else { Some(chosen_unsaved(&root)?) };
+            let settings = if crate::settings::Settings::exists(&root.dir) {
+                chosen(&root)?;
+                None
+            } else {
+                Some(chosen_unsaved(&root)?)
+            };
             init::run(&root, &init::Opts { owner, project, force, selftest: !no_selftest, quiet: false, settings })
         }
         Cmd::Setup => {
@@ -560,8 +608,21 @@ pub fn run(cli: Cli) -> Result<i32> {
                 }
             }
         }
-        Cmd::Settings { for_user, no_open, timeout_min } => {
+        Cmd::Settings { approve, for_user, no_open, timeout_min } => {
             std::fs::create_dir_all(&root.dir)?;
+            if approve {
+                if !crate::settings::is_interactive() {
+                    bail!("approving settings is for a person at a terminal; an agent runs kb settings --for-user");
+                }
+                return match crate::settings::load_trusted(&root.dir)? {
+                    crate::settings::Trust::Missing => bail!("no kbkit.toml here; run kb setup or kb settings"),
+                    crate::settings::Trust::Approved(_) => {
+                        println!("kbkit.toml is already approved on this machine");
+                        Ok(0)
+                    }
+                    crate::settings::Trust::Unapproved(s) => Ok(if approve_at_terminal(&root.dir, &s)? { 0 } else { 1 }),
+                };
+            }
             let via = if for_user { "settings page opened by an agent, saved by the user" } else { "settings page" };
             let served = crate::settingspage::start(&root.dir, via)?;
             let opened = !no_open && crate::settingspage::has_desktop() && crate::settingspage::open_browser(&served.url);

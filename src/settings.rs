@@ -7,6 +7,7 @@ use crate::kbtypes::digest_text;
 use crate::paths::{atomic_write, display_path, now_utc};
 
 pub const SETTINGS_FILE: &str = "kbkit.toml";
+pub const SIGNATURE_FILE: &str = ".kb/settings.sig";
 
 pub struct Guard {
     pub key: &'static str,
@@ -197,8 +198,9 @@ impl Settings {
         self.kbkit.saved_on = now_utc();
         self.kbkit.saved_by = who();
         self.kbkit.saved_via = via.to_string();
-        let body = format!("# kbkit settings. Every guard is on unless set to false here. Change with `kb settings` or `kb setup`.\n{}", toml::to_string_pretty(self)?);
-        atomic_write(&Self::path(root), body.as_bytes())
+        let body = format!("# kbkit settings. Every guard is on unless set to false here. Change with `kb settings` or `kb setup`; a hand edit is approved at a terminal before kb acts on it.\n{}", toml::to_string_pretty(self)?);
+        atomic_write(&Self::path(root), body.as_bytes())?;
+        approve(root)
     }
 
     pub fn guard_hash(&self) -> String {
@@ -222,6 +224,58 @@ impl Settings {
     pub fn rerank_url(&self) -> Option<String> {
         Some(self.endpoints.rerank_url.trim().to_string()).filter(|s| !s.is_empty())
     }
+}
+
+fn signature(root: &Path, bytes: &[u8]) -> Result<String> {
+    let key_path = crate::machinekey::default_path().context("no place for the machine key: set KB_MACHINE_KEY, or APPDATA on Windows, or HOME elsewhere")?;
+    let key = crate::machinekey::load_or_create(&key_path)?;
+    let canon = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+    Ok(crate::machinekey::sign(&key, &format!("settings|{}|{}", display_path(&canon), crate::kbtypes::digest_bytes(bytes))))
+}
+
+pub fn approve(root: &Path) -> Result<()> {
+    let bytes = std::fs::read(Settings::path(root))?;
+    let sig = signature(root, &bytes)?;
+    crate::paths::atomic_write_like(&root.join(SIGNATURE_FILE), format!("{sig}\n").as_bytes(), crate::paths::private_perms())
+}
+
+pub enum Trust {
+    Missing,
+    Approved(Settings),
+    Unapproved(Settings),
+}
+
+pub fn load_trusted(root: &Path) -> Result<Trust> {
+    let s = match Settings::load(root)? {
+        None => return Ok(Trust::Missing),
+        Some(s) => s,
+    };
+    let bytes = std::fs::read(Settings::path(root))?;
+    let stored = std::fs::read_to_string(root.join(SIGNATURE_FILE)).unwrap_or_default();
+    let key_path = crate::machinekey::default_path();
+    let key = key_path.as_deref().and_then(crate::machinekey::load_existing);
+    let ok = match key {
+        Some(k) => {
+            let canon = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+            crate::machinekey::sign(&k, &format!("settings|{}|{}", display_path(&canon), crate::kbtypes::digest_bytes(&bytes))) == stored.trim()
+        }
+        None => false,
+    };
+    Ok(if ok { Trust::Approved(s) } else { Trust::Unapproved(s) })
+}
+
+pub fn approved_or_defaults(root: &Path) -> Settings {
+    match load_trusted(root) {
+        Ok(Trust::Approved(s)) => s,
+        _ => Settings::defaults(),
+    }
+}
+
+pub fn unapproved_offer(root: &Path) -> String {
+    format!(
+        "kbkit.toml in {} was not saved on this machine, or was edited by hand, so kb will not act on it; a person at a terminal approves it with `kb settings --approve`, or an agent runs `kb settings --for-user` so its person can review and save it",
+        display_path(root)
+    )
 }
 
 pub fn first_run_offer(root: &Path) -> String {

@@ -100,7 +100,14 @@ impl<'a, R: BufRead, W: Write> Wizard<'a, R, W> {
     }
 
     pub fn run(&mut self, root: &Path, record_default: bool, probe_embed: &dyn Fn(&str) -> std::result::Result<String, String>, probe_rerank: &dyn Fn(&str) -> std::result::Result<String, String>) -> Result<Answers> {
-        let mut s = Settings::load(root)?.unwrap_or_else(Settings::defaults);
+        let mut s = match crate::settings::load_trusted(root)? {
+            crate::settings::Trust::Approved(s) => s,
+            crate::settings::Trust::Unapproved(_) => {
+                self.say("The kbkit.toml here was not saved on this machine or was edited by hand, so setup starts from the defaults and replaces it.")?;
+                Settings::defaults()
+            }
+            crate::settings::Trust::Missing => Settings::defaults(),
+        };
         self.say(&format!("kbkit setup for {}", crate::paths::display_path(root)))?;
         self.say("Every setting has a default. Press Enter to accept one, ? for more about it.")?;
         write!(self.out, "Press Enter to go through each setting, or k then Enter to keep every default: ")?;

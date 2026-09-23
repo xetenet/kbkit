@@ -32,6 +32,8 @@ pub fn page(root: &Path, s: &Settings, token: &str) -> String {
         field("audit_url", "Audit model server", &s.audit.url, "A chat server running a small model, used only to add documents to the privilege review list. Leave empty to have kb start one from the two paths below."),
         field("audit_server", "Path to llama-server", &s.audit.server_path, "kb starts this program for the length of an audit, then stops it and confirms it is gone."),
         field("audit_model", "Path to the audit model file", &s.audit.model_path, "A GGUF file. Its name and SHA-256 are recorded with every verdict."),
+        field("embed_server", "Path to llama-server for embedding", &s.embed_launch.server_path, "Optional. With no embedding endpoint above, kb starts this program with --embedding for the length of an ingest, then stops it and confirms it is gone."),
+        field("embed_model_file", "Path to the embedding model file", &s.embed_launch.model_path, "A GGUF embedding model for the program above."),
     ]
     .join("");
     format!(
@@ -68,6 +70,8 @@ pub fn apply_form(s: &mut Settings, body: &[u8]) -> Result<()> {
     s.audit.url = get("audit_url");
     s.audit.server_path = get("audit_server");
     s.audit.model_path = get("audit_model");
+    s.embed_launch.server_path = get("embed_server");
+    s.embed_launch.model_path = get("embed_model_file");
     Ok(())
 }
 
@@ -94,7 +98,12 @@ fn handle(stream: &mut TcpStream, bound: &SocketAddr, root: &Path, token: &str, 
                 return respond(stream, "403 Forbidden", html, b"this link has expired; run kb settings again");
             }
             let s = Settings::load_or_defaults(root).unwrap_or_else(|_| Settings::defaults());
-            respond(stream, "200 OK", html, page(root, &s, token).as_bytes())
+            let mut body = page(root, &s, token);
+            if matches!(crate::settings::load_trusted(root), Ok(crate::settings::Trust::Unapproved(_))) {
+                let note = format!("<p><strong>These settings were not saved on this machine, or were edited by hand.</strong> Check every field, especially the program and model paths, before you save. Saving also keeps {} match(es) cleared and {} marked privileged by whoever wrote this file; clear those in a terminal with kb privilege unclear if you did not make them.</p><h2>Guards</h2>", s.privilege.cleared.len(), s.privilege.marked.len());
+                body = body.replacen("<h2>Guards</h2>", &note, 1);
+            }
+            respond(stream, "200 OK", html, body.as_bytes())
         }
         "POST" if req.path == "/save" => {
             let form_token = url::form_urlencoded::parse(&req.body).find(|(k, _)| k == "t").map(|(_, v)| v.to_string()).unwrap_or_default();

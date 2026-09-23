@@ -104,7 +104,7 @@ fn stop_verdict(root: &Root) -> Option<(String, String)> {
 }
 
 pub fn stop(root: &Root, already_blocked: bool) -> String {
-    let blocking = crate::settings::Settings::load(&root.dir).ok().flatten().map(|s| s.guard("stop_hook_block")).unwrap_or(true);
+    let blocking = crate::settings::approved_or_defaults(&root.dir).guard("stop_hook_block");
     let already_blocked = already_blocked || !blocking;
     match stop_verdict(root) {
         None => String::new(),

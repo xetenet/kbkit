@@ -143,7 +143,7 @@ pub fn launch_with(store_dir: &Path, server: &Path, prefix: &[&str], model: &Pat
         }
         if Instant::now() > deadline {
             let _ = me.stop();
-            bail!("the model server did not answer on {} within {}s", format!("http://127.0.0.1:{port}"), wait.as_secs());
+            bail!("the model server did not answer on http://127.0.0.1:{port} within {}s", wait.as_secs());
         }
         std::thread::sleep(Duration::from_millis(300));
     }

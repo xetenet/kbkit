@@ -93,9 +93,10 @@ pub fn run(root: &Root, o: &Opts) -> Result<(Vec<Line>, bool)> {
             }
         }
     }
-    match crate::settings::Settings::load(&root.dir) {
-        Ok(Some(st)) => line(&mut out, "settings", "OK", st.guard_line()),
-        Ok(None) => line(&mut out, "settings", "MISSING", "no kbkit.toml; the first command that needs it asks, or run kb setup or kb settings"),
+    match crate::settings::load_trusted(&root.dir) {
+        Ok(crate::settings::Trust::Approved(st)) => line(&mut out, "settings", "OK", st.guard_line()),
+        Ok(crate::settings::Trust::Unapproved(_)) => line(&mut out, "settings", "WARN", "kbkit.toml was not saved on this machine or was edited by hand; kb will not act on it until a person runs kb settings --approve"),
+        Ok(crate::settings::Trust::Missing) => line(&mut out, "settings", "MISSING", "no kbkit.toml; the first command that needs it asks, or run kb setup or kb settings"),
         Err(e) => {
             line(&mut out, "settings", "FAIL", e.to_string());
             fail = true;

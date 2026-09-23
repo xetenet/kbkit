@@ -36,7 +36,7 @@ fn luhn(digits: &str) -> bool {
         return false;
     }
     let sum: u32 = ds.iter().rev().enumerate().map(|(i, &d)| if i % 2 == 1 { let x = d * 2; if x > 9 { x - 9 } else { x } } else { d }).sum();
-    sum % 10 == 0
+    sum.is_multiple_of(10)
 }
 
 pub fn normalise(m: &str) -> String {
@@ -135,7 +135,11 @@ pub fn rule(root: &Path, id: &str, how: Ruled) -> Result<Group> {
     let store = Store::at(root);
     let review = load_review(&store)?;
     let g = review.groups.into_iter().find(|g| g.id == id).with_context(|| format!("no review group {id}; run kb privilege review to list them"))?;
-    let mut s = Settings::load(root)?.context("no kbkit.toml here; run kb setup first")?;
+    let mut s = match crate::settings::load_trusted(root)? {
+        crate::settings::Trust::Approved(s) => s,
+        crate::settings::Trust::Unapproved(_) => bail!(crate::settings::unapproved_offer(root)),
+        crate::settings::Trust::Missing => bail!("no kbkit.toml here; run kb setup first"),
+    };
     let r = Ruling { id: g.id.clone(), rule: g.rule.clone(), match_sha256: g.match_sha256.clone(), on: today(), by: crate::settings::who() };
     s.privilege.cleared.retain(|x| x.id != r.id);
     s.privilege.marked.retain(|x| x.id != r.id);
@@ -154,7 +158,11 @@ pub fn rule(root: &Path, id: &str, how: Ruled) -> Result<Group> {
 }
 
 pub fn unrule(root: &Path, id: &str, marked: bool) -> Result<()> {
-    let mut s = Settings::load(root)?.context("no kbkit.toml here")?;
+    let mut s = match crate::settings::load_trusted(root)? {
+        crate::settings::Trust::Approved(s) => s,
+        crate::settings::Trust::Unapproved(_) => bail!(crate::settings::unapproved_offer(root)),
+        crate::settings::Trust::Missing => bail!("no kbkit.toml here"),
+    };
     let list = if marked { &mut s.privilege.marked } else { &mut s.privilege.cleared };
     let before = list.len();
     list.retain(|x| x.id != id);
