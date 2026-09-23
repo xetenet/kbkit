@@ -29,7 +29,17 @@ fn handle(stream: &mut TcpStream, dim: usize, poison: &str, fail_first: &AtomicU
         fail_first.fetch_sub(1, Ordering::SeqCst);
         return respond_json(stream, "503 Service Unavailable", &serde_json::json!({ "error": "warming up" }));
     }
+    if req.path == "/health" {
+        return respond_json(stream, "200 OK", &serde_json::json!({ "status": "ok" }));
+    }
     let json: serde_json::Value = serde_json::from_slice(&req.body).unwrap_or(serde_json::Value::Null);
+    if req.path.starts_with("/v1/chat/completions") {
+        let text = json["messages"].as_array().map(|m| m.iter().filter_map(|x| x["content"].as_str()).collect::<Vec<_>>().join("
+")).unwrap_or_default();
+        let privileged = text.contains("PRIVILEGE-MARKER");
+        let content = if text.contains("GARBLE-MARKER") { "I cannot say.".to_string() } else { serde_json::json!({ "privileged": privileged, "reason": "fake" }).to_string() };
+        return respond_json(stream, "200 OK", &serde_json::json!({ "choices": [{ "message": { "role": "assistant", "content": content } }] }));
+    }
     if req.path.starts_with("/v1/rerank") {
         let query = json["query"].as_str().unwrap_or("").to_lowercase();
         let docs: Vec<String> = json["documents"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(|s| s.to_string())).collect()).unwrap_or_default();
@@ -51,7 +61,11 @@ fn handle(stream: &mut TcpStream, dim: usize, poison: &str, fail_first: &AtomicU
 
 impl FakeEmbed {
     pub fn start(dim: usize, poison: &str, fail_first: usize) -> std::io::Result<FakeEmbed> {
-        let listener = TcpListener::bind("127.0.0.1:0")?;
+        Self::start_on("127.0.0.1:0", dim, poison, fail_first)
+    }
+
+    pub fn start_on(bind: &str, dim: usize, poison: &str, fail_first: usize) -> std::io::Result<FakeEmbed> {
+        let listener = TcpListener::bind(bind)?;
         let addr = listener.local_addr()?;
         let requests = Arc::new(AtomicUsize::new(0));
         let stop = Arc::new(AtomicBool::new(false));

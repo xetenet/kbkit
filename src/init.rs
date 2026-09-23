@@ -13,6 +13,7 @@ pub struct Opts {
     pub force: bool,
     pub selftest: bool,
     pub quiet: bool,
+    pub settings: Option<crate::settings::Settings>,
 }
 
 pub fn write_record(root: &Root, owner: &str, project: &str, force: bool) -> Result<Vec<&'static str>> {
@@ -122,6 +123,19 @@ pub fn run(root: &Root, o: &Opts) -> Result<i32> {
     };
     refuse_foreign(root, o.force)?;
     let written = write_record(root, &o.owner, &o.project, o.force)?;
+    match (&o.settings, crate::settings::Settings::exists(&root.dir)) {
+        (Some(s), _) => {
+            let mut s = s.clone();
+            s.save(&root.dir, "kb setup")?;
+            say(&format!("wrote   kbkit.toml ({})", s.guard_line()));
+        }
+        (None, false) => {
+            let mut s = crate::settings::Settings::defaults();
+            s.save(&root.dir, "kb init defaults")?;
+            say(&format!("wrote   kbkit.toml with every guard on; change them with kb settings ({})", s.guard_line()));
+        }
+        (None, true) => {}
+    }
     for w in &written {
         say(&format!("wrote   {w}"));
     }

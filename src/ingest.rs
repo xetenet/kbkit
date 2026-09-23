@@ -27,6 +27,8 @@ pub struct Opts {
     pub retry_base_secs: u64,
     pub include_privileged: bool,
     pub key_file: Option<std::path::PathBuf>,
+    pub settings: crate::settings::Settings,
+    pub allow_remote: bool,
 }
 
 #[derive(Default, Serialize)]
@@ -40,6 +42,15 @@ pub struct Report {
     pub files_empty: Vec<String>,
     pub files_privileged: Vec<String>,
     pub symlinks_skipped: Vec<String>,
+    pub files_quarantined: Vec<String>,
+    pub files_marked_privileged: usize,
+    pub review_groups: usize,
+    pub guards: String,
+    pub audit_checked: usize,
+    pub audit_escalated: usize,
+    pub audit_undecided: usize,
+    pub audit_note: Option<String>,
+    pub embed_launch_note: Option<String>,
     pub secret_lines_withheld: usize,
     pub docs: usize,
     pub docs_unchanged: usize,
@@ -110,6 +121,17 @@ pub fn run(root: &Path, opts: &Opts) -> Result<Report> {
         }
     }
 
+    let s = &opts.settings;
+    report.guards = s.guard_line();
+    let include_privileged = opts.include_privileged || !s.guard("privilege_skip");
+    let patterns_on = s.guard("privilege_patterns");
+    let quarantine = s.guard("quarantine_suspects");
+    let auditor = crate::audit::Auditor::start(&store.dir, s, opts.allow_remote)?;
+    if s.guard("privilege_audit") && auditor.is_none() {
+        report.not_done.push("privilege audit: on, but no audit model or server is configured in kbkit.toml; run kb settings to add one".into());
+    }
+    let mut suspects: BTreeMap<String, Vec<crate::privilege::Hit>> = BTreeMap::new();
+    let mut audit_log: Vec<serde_json::Value> = Vec::new();
     let prior_docs = store.load_docs()?;
     let mut docs: BTreeMap<String, DocRec> = BTreeMap::new();
     let mut chunks: BTreeMap<String, ChunkRec> = BTreeMap::new();
@@ -117,9 +139,14 @@ pub fn run(root: &Path, opts: &Opts) -> Result<Report> {
 
     for (rel, path) in candidates {
         report.files_seen += 1;
+        if rel == crate::settings::SETTINGS_FILE {
+            report.files_excluded += 1;
+            report.excluded.push((rel.clone(), "<kbkit settings file>".into()));
+            continue;
+        }
         let d = rules.decide(&rel, false);
         if d.excluded && d.kind.as_deref() == Some(PRIVILEGE) {
-            if !opts.include_privileged {
+            if !include_privileged {
                 report.files_privileged.push(format!("<privileged {}>", &digest_text(&rel)[..16]));
                 continue;
             }
@@ -141,7 +168,7 @@ pub fn run(root: &Path, opts: &Opts) -> Result<Report> {
         };
         let hash = digest_bytes(&raw);
         let did = doc_id(&raw);
-        let (raw, withheld) = withhold_secrets(raw);
+        let (raw, withheld) = if s.guard("secrets_withhold") { withhold_secrets(raw) } else { (raw, 0) };
         report.secret_lines_withheld += withheld;
         let (blocks, mut stats) = match parse_text_bytes(&raw) {
             Ok(x) => x,
@@ -156,6 +183,40 @@ pub fn run(root: &Path, opts: &Opts) -> Result<Report> {
         if blocks.is_empty() {
             report.files_empty.push(rel.clone());
             continue;
+        }
+        let mut hits = if patterns_on { crate::privilege::scan(&String::from_utf8_lossy(&raw)) } else { BTreeSet::new() };
+        let already_marked = matches!(crate::privilege::judge(&hits, s), crate::privilege::Verdict::Marked);
+        if let (Some(a), false) = (&auditor, already_marked) {
+            report.audit_checked += 1;
+            let answer = a.ask(&String::from_utf8_lossy(&raw));
+            let (escalate, said) = match &answer {
+                Ok(true) => (true, "privileged".to_string()),
+                Ok(false) => (false, "not privileged".to_string()),
+                Err(e) => {
+                    report.audit_undecided += 1;
+                    (true, format!("undecided: {e}"))
+                }
+            };
+            if escalate {
+                report.audit_escalated += 1;
+                hits.insert(crate::privilege::audit_hit(&rel, &hash));
+            }
+            audit_log.push(serde_json::json!({ "path": rel, "hash": hash, "model": a.model_id, "answer": said, "escalated": escalate }));
+        }
+        match crate::privilege::judge(&hits, s) {
+            crate::privilege::Verdict::Marked if !include_privileged => {
+                report.files_marked_privileged += 1;
+                report.files_privileged.push(format!("<privileged {}>", &digest_text(&rel)[..16]));
+                continue;
+            }
+            crate::privilege::Verdict::Suspect(open) => {
+                suspects.insert(rel.clone(), open);
+                if quarantine {
+                    report.files_quarantined.push(rel.clone());
+                    continue;
+                }
+            }
+            _ => {}
         }
         if prior_docs.get(&rel).map(|p| p.hash == hash).unwrap_or(false) {
             report.docs_unchanged += 1;
@@ -179,15 +240,32 @@ pub fn run(root: &Path, opts: &Opts) -> Result<Report> {
     }
     report.docs = docs.len();
     report.chunks = chunks.len();
+    if let Some(a) = auditor {
+        match a.finish() {
+            Ok(m) => report.audit_note = Some(m),
+            Err(e) => report.fatal = Some(e.to_string()),
+        }
+    }
+    let review = crate::privilege::build_review(&suspects);
+    report.review_groups = review.groups.len();
+    crate::privilege::save_review(&store, &review)?;
+    let mut embed_url = opts.embed_url.clone();
+    let mut embed_launched: Option<crate::models::Launched> = None;
+    if embed_url.is_none() && !s.embed_launch.server_path.trim().is_empty() && !s.embed_launch.model_path.trim().is_empty() {
+        let port = if s.embed_launch.port == 0 { 8094 } else { s.embed_launch.port };
+        let l = crate::models::launch(&store.dir, Path::new(s.embed_launch.server_path.trim()), Path::new(s.embed_launch.model_path.trim()), port, &["--embedding"], std::time::Duration::from_secs(300))?;
+        embed_url = Some(l.url.clone());
+        embed_launched = Some(l);
+    }
 
     let mut bm = Bm25::default();
     for (cid, c) in &chunks {
         bm.add(cid, &c.text);
     }
 
-    let config = Config::new(opts.embed_url.as_deref(), opts.embed_url.as_ref().map(|_| opts.embed_model.as_str()), &opts.query_instruct, opts.rerank_url.as_deref());
+    let config = Config::new(embed_url.as_deref(), embed_url.as_ref().map(|_| opts.embed_model.as_str()), &opts.query_instruct, opts.rerank_url.as_deref());
     let mut vindex: Option<VectorIndex> = None;
-    match &opts.embed_url {
+    match &embed_url {
         None => {
             report.not_done.push("dense arm: no embedding endpoint given (--embed-url or KB_EMBED_URL); the index is lexical and literal only".into());
             if store.vindex_exists() {
@@ -257,6 +335,10 @@ pub fn run(root: &Path, opts: &Opts) -> Result<Report> {
         }
     }
 
+    if let Some(mut l) = embed_launched.take() {
+        let pid = l.pid;
+        report.embed_launch_note = Some(if l.stop()? { format!("embedding model process {pid} started for this run, stopped, and confirmed gone") } else { format!("embedding model process {pid} did not stop; run kb models stop") });
+    }
     bm.save(&store.bm25_path())?;
     if let Some(vi) = &vindex {
         vi.save(&store.vindex_dir())?;
@@ -275,7 +357,7 @@ pub fn run(root: &Path, opts: &Opts) -> Result<Report> {
     store.write_json(IGNORE_MANIFEST_FILE, &manifest)?;
     let cfg_hash = config.embed_config_hash();
     let mut log = MerkleLog::open(&store.dir.join(LOG_FILE))?;
-    log.append("config", &serde_json::json!({ "root": report.root, "started": report.started, "embed_model": config.embed_model, "embed_url": config.embed_url, "code_version": config.code_version }), &cfg_hash)?;
+    log.append("config", &serde_json::json!({ "root": report.root, "started": report.started, "embed_model": config.embed_model, "embed_url": config.embed_url, "code_version": config.code_version, "guards": s.guard_hash() }), &cfg_hash)?;
     for (path, rule) in &report.excluded {
         log.append("ingest", &serde_json::json!({ "path": path, "excluded": true, "rule": rule }), &cfg_hash)?;
     }
@@ -287,6 +369,12 @@ pub fn run(root: &Path, opts: &Opts) -> Result<Report> {
     }
     for p in &report.files_privileged {
         log.append("ingest", &serde_json::json!({ "path": p, "privileged": true, "skipped": true }), &cfg_hash)?;
+    }
+    for q in &report.files_quarantined {
+        log.append("ingest", &serde_json::json!({ "path": q, "quarantined": true, "rules": suspects.get(q).map(|h| h.iter().map(|x| x.rule.clone()).collect::<Vec<_>>()).unwrap_or_default() }), &cfg_hash)?;
+    }
+    for a in &audit_log {
+        log.append("audit", a, &cfg_hash)?;
     }
     for (path, d) in &docs {
         log.append("ingest", &serde_json::json!({ "path": path, "doc_id": d.id, "hash": d.hash, "chunks": d.chunk_ids.len(), "withheld_lines": d.withheld_lines }), &cfg_hash)?;
@@ -302,7 +390,15 @@ pub fn print(r: &Report) {
     println!("ingest {}", r.root);
     println!("  files      seen {}  excluded {}  unreadable {}  too-large {}  empty {}", r.files_seen, r.files_excluded, r.files_unreadable.len(), r.files_too_large.len(), r.files_empty.len());
     println!("  documents  {}  (unchanged since last run: {})", r.docs, r.docs_unchanged);
+    println!("  {}", r.guards);
     println!("  withheld   {} key-shaped line(s) kept out of the index; {} privileged file(s) skipped{}", r.secret_lines_withheld, r.files_privileged.len(), if r.files_privileged.is_empty() { "" } else { " (--include-privileged to index them)" });
+    println!("  review     {} group(s) on the privilege review list; {} file(s) held out until you rule{}", r.review_groups, r.files_quarantined.len(), if r.review_groups > 0 { " (kb privilege review)" } else { "" });
+    if r.audit_checked > 0 {
+        println!("  audit      {} document(s) checked, {} escalated, {} undecided", r.audit_checked, r.audit_escalated, r.audit_undecided);
+    }
+    for n in r.audit_note.iter().chain(r.embed_launch_note.iter()) {
+        println!("  model      {}", crate::paths::printable_line(n));
+    }
     let tiers: Vec<String> = r.chunks_by_tier.iter().map(|(k, v)| format!("{k} {v}")).collect();
     println!("  chunks     {}  duplicates {}  by tier: {}", r.chunks, r.chunks_duplicate, if tiers.is_empty() { "none".into() } else { tiers.join(", ") });
     match r.embed_dim {

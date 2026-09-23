@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use crate::kbtypes::digest_text;
 
 pub const GENESIS: &str = "0000000000000000000000000000000000000000000000000000000000000000";
-pub const KINDS: [&str; 6] = ["ingest", "extract", "approve", "shred", "anchor", "config"];
+pub const KINDS: [&str; 7] = ["ingest", "extract", "approve", "shred", "anchor", "config", "audit"];
 pub const LOG_FILE: &str = "log.jsonl";
 
 #[derive(Clone, Debug)]

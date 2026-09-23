@@ -7,6 +7,7 @@
 !.githooks/pre-push
 !MANIFEST.json
 !ATTENTION.md
+!kbkit.toml
 !ARCHIVAL_PROTOCOL.md
 !VERIFIER_PROTOCOL.md
 !SUNSET_PROTOCOL.md

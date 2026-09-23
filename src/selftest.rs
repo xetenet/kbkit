@@ -154,7 +154,7 @@ fn check_init_rerun(root: &Root) -> Result<Check> {
     let p = root.path(FILE_ARCHIVAL);
     let orig = append(&p, "\nsoftened rule\n")?;
     let before = fs::read(root.path("MANIFEST.json"))?;
-    let quiet = init::Opts { owner: "selftest".into(), project: "selftest".into(), force: false, selftest: false, quiet: true };
+    let quiet = init::Opts { owner: "selftest".into(), project: "selftest".into(), force: false, selftest: false, quiet: true, settings: None };
     let code = init::run(root, &quiet)?;
     let after = fs::read(root.path("MANIFEST.json"))?;
     let foreign = root.dir.parent().map(|p| p.join("foreign-repo")).context("record has no parent")?;
@@ -209,10 +209,10 @@ fn check_embed_retry(dim: usize) -> Result<Check> {
 
 fn check_dense_ingest(tmp: &Path, fake: &FakeEmbed) -> Result<Check> {
     let corpus = corpus_root(tmp)?;
-    let opts = ingest::Opts { embed_url: Some(fake.url.clone()), embed_model: "fake".into(), query_instruct: String::new(), rerank_url: None, retry_base_secs: 0, include_privileged: false, key_file: Some(tmp.join("machine.key")) };
+    let opts = ingest::Opts { embed_url: Some(fake.url.clone()), embed_model: "fake".into(), query_instruct: String::new(), rerank_url: None, retry_base_secs: 0, include_privileged: false, key_file: Some(tmp.join("machine.key")), settings: crate::settings::Settings::defaults(), allow_remote: false };
     let first = ingest::run(&corpus, &opts)?;
     let second = ingest::run(&corpus, &opts)?;
-    let foreign = ingest::Opts { key_file: Some(tmp.join("other-machine.key")), ..ingest::Opts { embed_url: Some(fake.url.clone()), embed_model: "fake".into(), query_instruct: String::new(), rerank_url: None, retry_base_secs: 0, include_privileged: false, key_file: None } };
+    let foreign = ingest::Opts { key_file: Some(tmp.join("other-machine.key")), ..ingest::Opts { embed_url: Some(fake.url.clone()), embed_model: "fake".into(), query_instruct: String::new(), rerank_url: None, retry_base_secs: 0, include_privileged: false, key_file: None, settings: crate::settings::Settings::defaults(), allow_remote: false } };
     let third = ingest::run(&corpus, &foreign)?;
     let foreign_search = search::run(&corpus.canonicalize()?, "Kepler wrote three laws", &search::Opts { k: 3, full: false })?;
     let foreign_refused = foreign_search.retrieval != "hybrid";
@@ -231,16 +231,16 @@ fn check_ingest_guards(tmp: &Path) -> Result<Check> {
     fs::create_dir_all(c.join("vendor"))?;
     fs::create_dir_all(c.join("secret"))?;
     let para = "Plain prose that is long enough to become a passage in the index for the guard control. ".repeat(6);
-    fs::write(c.join("notes.md"), format!("# Notes\n\n{para}\n\n{}\nAAAA\n-----END PRIVATE KEY-----\n\n{para}\n", fake_pem()))?;
+    fs::write(c.join("notes.md"), format!("# Notes\n\n{para}\n{}\nAAAA\n-----END PRIVATE KEY-----\n{para}\n", fake_pem()))?;
     let byte_rows: Vec<String> = (0..64).map(|i| format!("  {},", (i * 37) % 256)).collect();
     let pgp = format!("{}{}{}", "-----BEGIN PGP ", "PRIVATE KEY", " BLOCK-----");
-    fs::write(c.join("wallet.md"), format!("# Wallet\n\n{para}\n\n[\n{}\n]\n\n{pgp}\nBBBB\n-----END PGP PRIVATE KEY BLOCK-----\n\n{para}\n", byte_rows.join("\n").trim_end_matches(',')))?;
+    fs::write(c.join("wallet.md"), format!("# Wallet\n\n{para}\n[\n{}\n]\n{pgp}\nBBBB\n-----END PGP PRIVATE KEY BLOCK-----\n{para}\n", byte_rows.join("\n").trim_end_matches(',')))?;
     fs::write(c.join("vendor/.env"), format!("TOKEN=abc\n{para}\n"))?;
     fs::write(c.join("vendor/.kbignore"), ".env\n!.env\n!*.tmp\n")?;
     fs::write(c.join("vendor/keep.tmp"), format!("# Keep\n\n{para}\n"))?;
     fs::write(c.join(".kbignore"), "*.tmp\n[privilege]\nsecret/\n")?;
     fs::write(c.join("secret/memo.md"), format!("# Memo\n\n{para}\n"))?;
-    let opts = |include: bool| ingest::Opts { embed_url: None, embed_model: "fake".into(), query_instruct: String::new(), rerank_url: None, retry_base_secs: 0, include_privileged: include, key_file: Some(tmp.join("machine.key")) };
+    let opts = |include: bool| ingest::Opts { embed_url: None, embed_model: "fake".into(), query_instruct: String::new(), rerank_url: None, retry_base_secs: 0, include_privileged: include, key_file: Some(tmp.join("machine.key")), settings: crate::settings::Settings::defaults(), allow_remote: false };
     let r = ingest::run(&c, &opts(false))?;
     let store = Store::at(&c.canonicalize()?);
     let chunks = store.load_chunks()?;
@@ -263,7 +263,7 @@ fn check_ingest_guards(tmp: &Path) -> Result<Check> {
 
 fn check_ingest_fatal(tmp: &Path) -> Result<Check> {
     let corpus = tmp.join("corpus");
-    let opts = ingest::Opts { embed_url: Some("http://127.0.0.1:9".into()), embed_model: "fake".into(), query_instruct: String::new(), rerank_url: None, retry_base_secs: 0, include_privileged: false, key_file: Some(tmp.join("machine.key")) };
+    let opts = ingest::Opts { embed_url: Some("http://127.0.0.1:9".into()), embed_model: "fake".into(), query_instruct: String::new(), rerank_url: None, retry_base_secs: 0, include_privileged: false, key_file: Some(tmp.join("machine.key")), settings: crate::settings::Settings::defaults(), allow_remote: false };
     let r = ingest::run(&corpus, &opts)?;
     Ok(check("ingest.dead-endpoint-is-fatal", r.fatal.is_some() && !r.clean(), r.chunks >= 3, "an unreachable endpoint is reported FATAL and the run is not clean; the lexical index is still written"))
 }
@@ -643,6 +643,209 @@ fn check_rerank(tmp: &Path, fake: &FakeEmbed) -> Result<Check> {
     Ok(check("rerank.stage", degraded, reranked && mapped, "a 500 from the reranker degrades loudly with results kept; scores map back to the right documents and reorder the pool"))
 }
 
+fn kb_child(args: &[&str]) -> Result<std::process::Output> {
+    let exe = std::env::current_exe().context("current exe")?;
+    Ok(std::process::Command::new(exe).args(args).stdin(std::process::Stdio::null()).output()?)
+}
+
+fn opts_with(tmp: &Path, s: crate::settings::Settings, embed: Option<String>) -> ingest::Opts {
+    ingest::Opts { embed_url: embed, embed_model: "fake".into(), query_instruct: String::new(), rerank_url: None, retry_base_secs: 0, include_privileged: false, key_file: Some(tmp.join("machine.key")), settings: s, allow_remote: false }
+}
+
+fn check_settings(root: &Root, tmp: &Path) -> Result<Check> {
+    use crate::settings::Settings;
+    let dir = tmp.join("settings-corpus");
+    fs::create_dir_all(&dir)?;
+    let para = "Ordinary prose long enough to become a passage for the settings control in the index. ".repeat(5);
+    fs::write(dir.join("a.md"), format!("# A\n\n{para}\n{}\nCCCC\n-----END PRIVATE KEY-----\n{para}\n", fake_pem()))?;
+    let d = dir.to_string_lossy().to_string();
+    let gate = kb_child(&["--root", &d, "search", "anything"])?;
+    let gate_red = gate.status.code() == Some(2) && String::from_utf8_lossy(&gate.stderr).contains("kb settings --for-user") && !Settings::exists(&dir);
+    let defaults = Settings::defaults();
+    let all_on = crate::settings::GUARDS.iter().all(|g| defaults.guard(g.key)) && defaults.guard_line().starts_with("guards: all 8 on");
+    let on = ingest::run(&dir, &opts_with(tmp, defaults.clone(), None))?;
+    let mut off = defaults.clone();
+    off.guards.insert("secrets_withhold".into(), false);
+    let off_run = ingest::run(&dir, &opts_with(tmp, off.clone(), None))?;
+    let text: String = Store::at(&dir.canonicalize()?).load_chunks()?.values().map(|c| c.text.clone()).collect();
+    let switch_works = on.secret_lines_withheld == 3 && off_run.secret_lines_withheld == 0 && text.contains("CCCC") && off_run.guards.contains("OFF secrets_withhold");
+    let log = fs::read_to_string(Store::at(&dir.canonicalize()?).dir.join(LOG_FILE))?;
+    let hashes_logged = log.contains(&defaults.guard_hash()) && log.contains(&off.guard_hash());
+    fs::write(dir.join(crate::settings::SETTINGS_FILE), "[guards]\nno_such_guard = false\n")?;
+    let unknown_refused = Settings::load(&dir).is_err();
+    let before = fs::read(Settings::path(&root.dir)).ok();
+    let mut rs = Settings::defaults();
+    rs.save(&root.dir, "selftest")?;
+    manifest::save(root, &manifest::build(root)?)?;
+    let tracked = manifest::verify(root)?.clean();
+    rs.guards.insert("http_loopback".into(), false);
+    rs.save(&root.dir, "selftest")?;
+    let drift = manifest::verify(root)?.modified.iter().any(|m| m == crate::settings::SETTINGS_FILE);
+    match before {
+        Some(b) => fs::write(Settings::path(&root.dir), b)?,
+        None => fs::remove_file(Settings::path(&root.dir))?,
+    }
+    manifest::save(root, &manifest::build(root)?)?;
+    Ok(check("settings.guards", gate_red && unknown_refused && drift, all_on && switch_works && hashes_logged && tracked, "a command that needs settings refuses without kbkit.toml when no person is at the terminal and points at kb settings --for-user; an unknown guard is refused; a changed kbkit.toml is manifest drift; every guard defaults on, turning one off changes behaviour and is printed, and each run's guard hash is in the ingest log"))
+}
+
+fn check_privilege_review(tmp: &Path) -> Result<Check> {
+    use crate::settings::Settings;
+    let dir = tmp.join("priv-corpus");
+    fs::create_dir_all(&dir)?;
+    let para = "Ordinary prose long enough to become a passage for the privilege review control. ".repeat(4);
+    fs::write(dir.join("a.md"), format!("# A\n\nThis memo is an attorney-client communication.\n\n{para}\n"))?;
+    fs::write(dir.join("b.md"), format!("# B\n\nA second attorney-client communication about another matter.\n\n{para}\n"))?;
+    fs::write(dir.join("c.md"), format!("# C\n\nAn attorney client note, spelled without the hyphen.\n\n{para}\n"))?;
+    fs::write(dir.join("d.md"), format!("# D\n\nEmployee number 123-45-6789 on file.\n\n{para}\n"))?;
+    fs::write(dir.join("e.md"), format!("# E\n\n{para}\n"))?;
+    let mut s = Settings::defaults();
+    s.save(&dir, "selftest")?;
+    let first = ingest::run(&dir, &opts_with(tmp, s.clone(), None))?;
+    let store = Store::at(&dir.canonicalize()?);
+    let review = crate::privilege::load_review(&store)?;
+    let held = first.files_quarantined.len() == 4 && first.docs == 1;
+    let two = review.groups.iter().find(|g| g.docs.len() == 2).cloned();
+    let ssn = review.groups.iter().find(|g| g.rule == "national-id").cloned();
+    let (two, ssn) = match (two, ssn) {
+        (Some(t), Some(n)) => (t, n),
+        _ => return Ok(check("privilege.review", false, false, "the review list did not group identical matches")),
+    };
+    let child_clear = kb_child(&["--root", &dir.to_string_lossy(), "privilege", "clear", &two.id])?;
+    let clear_needs_person = child_clear.status.code() == Some(2) && String::from_utf8_lossy(&child_clear.stderr).contains("a person runs it at a terminal");
+    crate::privilege::rule(&dir, &two.id, crate::privilege::Ruled::Cleared)?;
+    crate::privilege::rule(&dir, &ssn.id, crate::privilege::Ruled::Marked)?;
+    fs::write(dir.join("f.md"), format!("# F\n\nAnother record carrying 123-45-6789 again.\n\n{para}\n"))?;
+    let s2 = Settings::load(&dir)?.context("settings vanished")?;
+    let second = ingest::run(&dir, &opts_with(tmp, s2.clone(), None))?;
+    let docs = store.load_docs()?;
+    let cleared_both = docs.contains_key("a.md") && docs.contains_key("b.md");
+    let near_still_held = second.files_quarantined == vec!["c.md".to_string()];
+    let marked_skipped = second.files_marked_privileged == 2 && !docs.contains_key("d.md") && !docs.contains_key("f.md") && second.files_privileged.iter().all(|p| p.starts_with("<privileged "));
+    let mut loose = s2.clone();
+    loose.guards.insert("quarantine_suspects".into(), false);
+    let third = ingest::run(&dir, &opts_with(tmp, loose, None))?;
+    let listed_not_held = third.files_quarantined.is_empty() && store.load_docs()?.contains_key("c.md") && third.review_groups >= 1;
+    Ok(check("privilege.review", held && near_still_held && marked_skipped && clear_needs_person, cleared_both && listed_not_held, "privileged-looking files are held out and grouped by identical match; clearing needs a person at a terminal; one clearing releases both identical cases while a near-identical one stays held; one mark skips the file and a later file with the same match, both named only by hash; with quarantine off a suspect is indexed and still listed"))
+}
+
+fn check_audit(tmp: &Path, fake: &FakeEmbed) -> Result<Check> {
+    use crate::settings::Settings;
+    let dir = tmp.join("audit-corpus");
+    fs::create_dir_all(&dir)?;
+    let para = "Ordinary prose long enough to become a passage for the audit control in the index. ".repeat(4);
+    fs::write(dir.join("x.md"), format!("# X\n\nPRIVILEGE-MARKER\n\n{para}\n"))?;
+    fs::write(dir.join("y.md"), format!("# Y\n\n{para}\n"))?;
+    fs::write(dir.join("z.md"), format!("# Z\n\nGARBLE-MARKER\n\n{para}\n"))?;
+    fs::write(dir.join("w.md"), format!("# W\n\nStaff number 987-65-4321.\n\n{para}\n"))?;
+    let mut s = Settings::defaults();
+    s.audit.url = fake.url.clone();
+    s.save(&dir, "selftest")?;
+    let pre = ingest::run(&dir, &opts_with(tmp, s.clone(), None))?;
+    let store = Store::at(&dir.canonicalize()?);
+    let ssn = crate::privilege::load_review(&store)?.groups.into_iter().find(|g| g.rule == "national-id").context("no national-id group")?;
+    crate::privilege::rule(&dir, &ssn.id, crate::privilege::Ruled::Marked)?;
+    let s = Settings::load(&dir)?.context("settings vanished")?;
+    let r = ingest::run(&dir, &opts_with(tmp, s.clone(), None))?;
+    let docs = store.load_docs()?;
+    let escalated = r.audit_checked == 3 && r.audit_escalated == 2 && r.audit_undecided == 1 && r.files_quarantined.len() == 2 && docs.contains_key("y.md") && pre.audit_checked == 4;
+    let mark_kept = !docs.contains_key("w.md") && r.files_marked_privileged == 1;
+    let log = fs::read_to_string(store.dir.join(LOG_FILE))?;
+    let logged = log.contains("\"kind\":\"audit\"") && log.contains(&format!("server at {}", fake.url));
+    let mut off = s.clone();
+    off.guards.insert("privilege_audit".into(), false);
+    let r_off = ingest::run(&dir, &opts_with(tmp, off, None))?;
+    Ok(check("privilege.audit", escalated && mark_kept, logged && r_off.audit_checked == 0, "the audit model escalates a document it calls privileged and one it cannot decide, never releases a document a person marked, and every answer is logged with the model; with the guard off it is never asked"))
+}
+
+fn free_port() -> Result<u16> {
+    Ok(std::net::TcpListener::bind("127.0.0.1:0")?.local_addr()?.port())
+}
+
+fn check_launcher(tmp: &Path) -> Result<Check> {
+    let dir = tmp.join("launcher-store");
+    fs::create_dir_all(&dir)?;
+    let model = tmp.join("tiny.gguf");
+    fs::write(&model, b"not really a model")?;
+    let exe = std::env::current_exe()?;
+    let port = free_port()?;
+    let missing = crate::models::launch(&dir, &tmp.join("no-such-server"), &model, port, &[], std::time::Duration::from_secs(5)).is_err();
+    let mut l = crate::models::launch_with(&dir, &exe, &["fake-model"], &model, port, &[], std::time::Duration::from_secs(60))?;
+    let pid = l.pid;
+    let resident = crate::models::resident(&dir).iter().any(|e| e.pid == pid);
+    let busy = crate::models::launch_with(&dir, &exe, &["fake-model"], &model, port, &[], std::time::Duration::from_secs(5)).is_err();
+    let id_ok = l.model_id.starts_with("tiny.gguf sha256 ");
+    let gone = l.stop()?;
+    let after = crate::models::resident(&dir).is_empty() && !crate::models::alive(pid, &exe.to_string_lossy());
+    Ok(check("models.launcher", missing && busy, resident && id_ok && gone && after, "a missing server and a busy port are refused; a launched server is listed as resident with its model's name and hash, and after stop it is confirmed gone and no longer listed"))
+}
+
+fn check_privilege_sample(tmp: &Path) -> Result<Check> {
+    let dir = tmp.join("priv-corpus");
+    let a = crate::privilege::sample(&dir, 3, 5)?;
+    let b = crate::privilege::sample(&dir, 3, 5)?;
+    let deterministic = a["passages"] == b["passages"] && a["passages"].as_array().map(|x| !x.is_empty()).unwrap_or(false);
+    let n = a["passages"].as_array().map(|x| x.len()).unwrap_or(0);
+    let out_of_range = crate::privilege::verdict(&dir, 5, &[n + 1], "selftest").is_err();
+    let no_checker = crate::privilege::verdict(&dir, 5, &[1], " ").is_err();
+    let v = crate::privilege::verdict(&dir, 5, &[1], "selftest")?;
+    let counted = v["verdict"]["miss_count"] == serde_json::json!(1);
+    let twice = crate::privilege::verdict(&dir, 5, &[], "someone else").is_err();
+    let redraw = crate::privilege::sample(&dir, 3, 5).is_err();
+    Ok(check("privilege.sample", out_of_range && no_checker && twice && redraw, deterministic && counted, "an out-of-range miss, a verdict with no checker, a second verdict, and redrawing a judged sample are refused; the sample is deterministic per seed and the miss count is recorded"))
+}
+
+fn check_setup_wizard(tmp: &Path) -> Result<Check> {
+    let dir = tmp.join("wizard");
+    fs::create_dir_all(&dir)?;
+    let none = |_: &str| -> std::result::Result<String, String> { Err("no server in the selftest".into()) };
+    let run = |script: &str| -> Result<(Result<crate::setup::Answers>, String)> {
+        let mut input = std::io::Cursor::new(script.as_bytes().to_vec());
+        let mut out: Vec<u8> = Vec::new();
+        let r = crate::setup::Wizard::new(&mut input, &mut out).run(&dir, false, &none, &none);
+        Ok((r, String::from_utf8_lossy(&out).to_string()))
+    };
+    let (keep, _) = run("k\n\n")?;
+    let keep_ok = keep.map(|a| a.kind == crate::setup::Kind::Folder && crate::settings::GUARDS.iter().all(|g| a.settings.guard(g.key))).unwrap_or(false);
+    let full = format!("\nn\n?\nn\n{}\n\n\n\ny\n", "\n".repeat(7));
+    let (a, shown) = run(&full)?;
+    let full_ok = a.map(|a| !a.settings.guard("secrets_withhold") && a.settings.guard("quarantine_suspects") && a.settings.endpoints.embed_url.is_empty()).unwrap_or(false) && shown.contains("PGP or PEM key blocks");
+    let record = run("\ny\nAda\norrery\n\n\n\n\n\n\n\n\n\n\n\n\nn\n\n")?.0.map(|a| a.kind == crate::setup::Kind::Record { owner: "Ada".into(), project: "orrery".into() }).unwrap_or(false);
+    let (cut, _) = run("\nn\n")?;
+    let (cancel, _) = run("k\nn\n")?;
+    let (bad, bad_out) = run("\ny\n\u{1b}[31m\nAda\norrery\n\n\n\n\n\n\n\n\n\n\n\n\nn\n\n")?;
+    let control_refused = bad.map(|a| matches!(a.kind, crate::setup::Kind::Record { ref owner, .. } if owner == "Ada")).unwrap_or(false) && bad_out.contains("control characters");
+    Ok(check("setup.wizard", cut.is_err() && cancel.is_err() && control_refused, keep_ok && full_ok && record, "input that ends early, a cancelled write, and an answer with control characters are refused; k keeps every default, ? shows the explainer, each guard can be turned off, and a record gets its owner and project"))
+}
+
+fn check_settings_page(tmp: &Path) -> Result<Check> {
+    let dir = tmp.join("page");
+    fs::create_dir_all(&dir)?;
+    let served = crate::settingspage::start(&dir, "settings page opened by an agent, saved by the user")?;
+    let base = served.url.split("/?t=").next().unwrap_or("").to_string();
+    let token = served.url.split("?t=").nth(1).unwrap_or("").to_string();
+    let get_ok = ureq::get(&served.url).call().map(|r| r.status() == 200 && r.into_string().map(|b| b.contains("kbkit settings") && b.contains("&#9432;")).unwrap_or(false)).unwrap_or(false);
+    let no_token = matches!(ureq::get(&format!("{base}/?t=00")).call(), Err(ureq::Error::Status(403, _)));
+    let all_but_quarantine: String = crate::settings::GUARDS.iter().filter(|g| g.key != "quarantine_suspects").map(|g| format!("&g_{}=on", g.key)).collect();
+    let body = format!("t={token}{all_but_quarantine}&embed_url=&rerank_url=&audit_url=&audit_server=&audit_model=");
+    let form = |origin: Option<&str>, b: &str| {
+        let mut r = ureq::post(&format!("{base}/save")).set("Content-Type", "application/x-www-form-urlencoded");
+        if let Some(o) = origin {
+            r = r.set("Origin", o);
+        }
+        r.send_string(b)
+    };
+    let foreign = matches!(form(Some("https://evil.example"), &body), Err(ureq::Error::Status(403, _)));
+    let no_origin = matches!(form(None, &body), Err(ureq::Error::Status(403, _)));
+    let wrong_token = matches!(form(Some(&base), &body.replacen(&token, "00", 1)), Err(ureq::Error::Status(403, _)));
+    let unsaved = !crate::settings::Settings::exists(&dir);
+    let saved = form(Some(&base), &body).map(|r| r.status() == 200).unwrap_or(false);
+    let waited = served.wait(std::time::Duration::from_secs(5));
+    let s = crate::settings::Settings::load(&dir)?.context("not saved")?;
+    let applied = !s.guard("quarantine_suspects") && s.guard("secrets_withhold") && s.kbkit.saved_via.contains("opened by an agent");
+    Ok(check("settings.page", no_token && foreign && no_origin && wrong_token && unsaved, get_ok && saved && waited && applied, "a wrong token, a foreign origin, and a request with no origin are refused and nothing is saved; the page shows every setting with its explanation, and Save writes the choice, records who opened it, and ends the wait"))
+}
+
 fn run_in(tmp: &Path) -> Result<Vec<Check>> {
     std::env::set_var("KB_MACHINE_KEY", tmp.join("machine.key"));
     let root = Root { dir: tmp.join("record") };
@@ -684,6 +887,13 @@ fn run_in(tmp: &Path) -> Result<Vec<Check>> {
     checks.push(check_ingest_fatal(tmp)?);
     checks.push(check_ingest_guards(tmp)?);
     checks.push(check_rerank(tmp, &fake)?);
+    checks.push(check_settings(&root, tmp)?);
+    checks.push(check_privilege_review(tmp)?);
+    checks.push(check_privilege_sample(tmp)?);
+    checks.push(check_audit(tmp, &fake)?);
+    checks.push(check_launcher(tmp)?);
+    checks.push(check_setup_wizard(tmp)?);
+    checks.push(check_settings_page(tmp)?);
     checks.push(check_hooks(&root, tmp)?);
     checks.push(check_board(&root, tmp)?);
     checks.push(check_doctor(&root, tmp)?);

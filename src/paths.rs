@@ -31,6 +31,7 @@ pub fn tracked_files() -> Vec<&'static str> {
     v.push(FILE_OTHER);
     v.push(FILE_MANIFEST);
     v.push(FILE_ATTENTION);
+    v.push("kbkit.toml");
     v.extend(RULE_FILES.iter().copied());
     v
 }

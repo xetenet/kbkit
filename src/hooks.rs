@@ -104,6 +104,8 @@ fn stop_verdict(root: &Root) -> Option<(String, String)> {
 }
 
 pub fn stop(root: &Root, already_blocked: bool) -> String {
+    let blocking = crate::settings::Settings::load(&root.dir).ok().flatten().map(|s| s.guard("stop_hook_block")).unwrap_or(true);
+    let already_blocked = already_blocked || !blocking;
     match stop_verdict(root) {
         None => String::new(),
         Some((reason, short)) if already_blocked => json!({ "systemMessage": format!("kb: {short}; blocked once already, not blocking again: {reason}") }).to_string(),

@@ -93,6 +93,20 @@ pub fn run(root: &Root, o: &Opts) -> Result<(Vec<Line>, bool)> {
             }
         }
     }
+    match crate::settings::Settings::load(&root.dir) {
+        Ok(Some(st)) => line(&mut out, "settings", "OK", st.guard_line()),
+        Ok(None) => line(&mut out, "settings", "MISSING", "no kbkit.toml; the first command that needs it asks, or run kb setup or kb settings"),
+        Err(e) => {
+            line(&mut out, "settings", "FAIL", e.to_string());
+            fail = true;
+        }
+    }
+    let resident = crate::models::resident(&Store::at(&root.dir).dir);
+    if resident.is_empty() {
+        line(&mut out, "models.resident", "OK", "no model server started by kb is running");
+    } else {
+        line(&mut out, "models.resident", "WARN", format!("{} still running: {}; kb models stop ends them", resident.len(), resident.iter().map(|e| format!("pid {} {} port {}", e.pid, e.exe, e.port)).collect::<Vec<_>>().join(", ")));
+    }
     let store = Store::at(&root.dir);
     if store.exists() {
         match store.load_docs() {

@@ -46,6 +46,10 @@ pub fn build(root: &Root) -> Result<Manifest> {
         }
         m.files.insert(rel.to_string(), sha256_path(&p)?);
     }
+    let settings = root.path(crate::settings::SETTINGS_FILE);
+    if settings.is_file() {
+        m.files.insert(crate::settings::SETTINGS_FILE.to_string(), sha256_path(&settings)?);
+    }
     Ok(m)
 }
 

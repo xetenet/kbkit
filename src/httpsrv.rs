@@ -15,6 +15,7 @@ pub struct Request {
     pub host: Option<String>,
     pub content_type: Option<String>,
     pub origin: bool,
+    pub origin_value: Option<String>,
     pub body: Vec<u8>,
 }
 
@@ -47,6 +48,7 @@ pub fn read_request(stream: &mut TcpStream) -> Result<Request, ReadError> {
     let mut host = None;
     let mut content_type = None;
     let mut origin = false;
+    let mut origin_value = None;
     while header_end.is_none() {
         if started.elapsed() > REQUEST_DEADLINE {
             return Err(ReadError::Timeout);
@@ -74,6 +76,7 @@ pub fn read_request(stream: &mut TcpStream) -> Result<Request, ReadError> {
                 }
                 if lower.starts_with("origin:") {
                     origin = true;
+                    origin_value = Some(line[7..].trim().to_string());
                 }
                 if let Some(v) = line.get(..5).filter(|p| p.eq_ignore_ascii_case("host:")).map(|_| line[5..].trim()) {
                     host = Some(v.to_string());
@@ -101,7 +104,7 @@ pub fn read_request(stream: &mut TcpStream) -> Result<Request, ReadError> {
     let mut parts = head.split_whitespace();
     let method = parts.next().unwrap_or("").to_string();
     let path = parts.next().unwrap_or("/").to_string();
-    Ok(Request { method, path, host, content_type, origin, body: buf[h..h + content_length].to_vec() })
+    Ok(Request { method, path, host, content_type, origin, origin_value, body: buf[h..h + content_length].to_vec() })
 }
 
 pub fn respond(stream: &mut TcpStream, status: &str, content_type: &str, body: &[u8]) -> std::io::Result<()> {
