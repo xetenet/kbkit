@@ -341,9 +341,9 @@ Report a vulnerability by email to security@xete.net or contact@xete.net. Please
 
 Each line names the commit and the source-manifest hash of the checkout it ran on.
 
-- 2026-09-22, commit 9528413, source manifest ee60ea19, Windows build machine: `kb selftest` PASS, 30 controls; `cargo test` 15 passed (11 golden suites with fixtures generated from the private kbforge at its commit a074525, and 4 chunker rules); `cargo clippy --all-targets` 0 warnings; `cargo audit` no advisories over 131 crates.
-- 2026-09-22, commit 9528413, Linux binary built by `packaging/release-linux.sh` inside WSL Ubuntu: `kb selftest` PASS, 30 controls.
-- 2026-09-22, commit 9528413, source manifest ee60ea19, Apple silicon Mac (macOS 26.5, pinned rustc pulled by rustup): `kb selftest` PASS, 30 controls.
+- 2026-09-22, commit 7f88869, source manifest 74f4ef73, Windows build machine: `kb selftest` PASS, 37 controls; `cargo test` 15 passed (11 golden suites with fixtures generated from the private kbforge at its commit a074525, and 4 chunker rules); `cargo clippy --all-targets` 0 warnings; `cargo audit` no advisories over 140 crates.
+- 2026-09-22, commit 7f88869, WSL Ubuntu, built from a clone of that commit: `kb selftest` PASS, 37 controls.
+- 2026-09-22, commit 7f88869, source manifest 74f4ef73, Apple silicon Mac (macOS 26.5.2, pinned rustc pulled by rustup): `kb selftest` PASS, 37 controls.
 - 2026-09-22, commit a68ab78 (before the chunker fixes): the private composed check (not in this repository) over the three protocol templates, lexical and literal arms only: MATCH on 5 search orders, coverage tiers, sources.
 
 ## License
