@@ -43,7 +43,9 @@ The script builds with the pinned toolchain, signs the binary with the hardened 
 
 To change the window picture, edit `packaging/dmg/make_background.swift` and run `swift packaging/dmg/make_background.swift packaging/dmg/dmg-background.png <fonts-dir>` on a Mac, where the fonts directory holds `SourceSerif4-Variable.ttf` and `Inter-Variable.ttf`. The picture is 1200 by 800 at 144 dpi, which Finder places as the 600 by 400 window.
 
-4. Copy the merged `packaging/dist/<version>/` to wherever the downloads page is served; the page links each artifact by name in the same directory.
+4. Copy the merged `packaging/dist/<version>/` back to the Windows build machine, including `kb-macos-arm64`, the signed binary the script leaves beside the dmg.
+5. Build the PyPI wheels there with `python packaging/wheels.py <version>`. It writes one wheel per platform under `packaging/dist/<version>/wheels/`, each carrying the release binary under the commands `kb` and `xete-kbkit`; the Linux tag names the newest glibc symbol the binary needs. Check each with `uv tool install <wheel>` on its platform, then upload with `twine upload packaging/dist/<version>/wheels/*`. The package is named `xete-kbkit` on PyPI.
+6. Attach the three artifacts, `SHA256SUMS`, and `RELEASE-MANIFEST.json` to the GitHub release for the tag.
 
 ## Notes
 

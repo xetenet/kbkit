@@ -9,9 +9,10 @@ kbkit is one binary, `kb`. It lays down the record, the rules, and the controls,
 Give a coding model exactly this and nothing else:
 
 ```
-Download the kbkit release archive for this platform and confirm its SHA-256 matches SHA256SUMS in the release before opening it; then install kb from it.
+Install kb: uv tool install xete-kbkit (or download the release archive for this platform and confirm its SHA-256 matches SHA256SUMS before opening it).
 Run: kb init --owner "<name>" --project "<project>" --root <directory>
-Do not proceed unless it exits 0 and printed `selftest: PASS`.
+If it answers "first run", run: kb settings --for-user --root <directory>, tell the person the page is open, and wait for it to exit 0; then run kb init again.
+Do not proceed unless kb init exits 0 and printed `selftest: PASS`.
 Read WORKING_AGREEMENT.md, ARCHIVAL_PROTOCOL.md, and VERIFIER_PROTOCOL.md in the record directory.
 File facts as those documents direct. Never edit a file named in MANIFEST.json without running kb manifest accept and recording the reason.
 ```
@@ -20,7 +21,15 @@ There is nothing for the model to design. Every decision that could be made wron
 
 ## Install
 
-Prebuilt binaries, with SHA-256 for each, are attached to each release at https://github.com/xetenet/kbkit/releases, with `SHA256SUMS` beside them. Build from source with the pinned toolchain:
+With uv, one line runs the setup on any of the three platforms:
+
+```
+uvx xete-kbkit setup
+```
+
+`uv tool install xete-kbkit` installs `kb` for good. The PyPI package is named `xete-kbkit` because `kbkit` there is an unrelated project; it carries the same binaries as the release, the macOS one signed with the XETENET LLC Developer ID. `uvx xete-mcp --kbkit` hands off to the same setup for people who already use the xete MCP server.
+
+Without uv, the binaries, with SHA-256 for each, are attached to each release at https://github.com/xetenet/kbkit/releases, with `SHA256SUMS` beside them; the macOS dmg opens to a signed, notarized installer. Build from source with the pinned toolchain:
 
 ```
 cargo build --release --locked
@@ -67,6 +76,10 @@ Then read `WORKING_AGREEMENT.md`. It is short and it points at everything else.
 | `kb ingest [--embed-url URL] [--embed-model M] [--query-instruct S] [--rerank-url URL] [--include-privileged]` | Indexes the root directory into `.kb/`: ignore rules, reader, chunker, lexical index, the dense index when an endpoint is given, and the append-only ingest log. Environment equivalents: `KB_EMBED_URL`, `KB_EMBED_MODEL`, `KB_QUERY_INSTRUCT`, `KB_RERANK_URL`. Every store file except the append-only log is written through a temp file and rename after all reading is done; after an embedding failure the lexical store is still rewritten and the vectors that did embed are kept for reuse, and the exit code is non-zero. Also non-zero if any file was unreadable or too large. |
 | `kb search "<query>" [-k N] [--json] [--full]` | Literal, lexical, and dense arms fused, re-scored by the reranker when one is recorded at ingest; relevance labeled per passage; verbatim passages with document, section, tier, and per-arm ranks. |
 | `kb serve [--stdio] [--http HOST:PORT] [--http-allow-remote] [--embed-url URL] [--rerank-url URL] [--no-embed]` | The six read-only tools over MCP on stdio (default) and/or plain HTTP on a local port, from one shared in-memory index. The embedding endpoint defaults to the one recorded at ingest (also `KB_EMBED_URL`). |
+| `kb setup` | At a terminal: every setting with its default and an explanation, then a record laid down or a folder prepared to index. The install line above runs it. |
+| `kb settings [--for-user] [--approve] [--no-open] [--timeout-min N]` | Opens the settings page on this machine. `--for-user` is for an agent: it opens the page for the person it works for and waits for Save. `--approve` shows a `kbkit.toml` that was not saved here, or that lowers protection, and asks a person at the terminal to approve it. |
+| `kb privilege review` / `mark <id>` / `clear <id> [--all-future]` / `marked` / `cleared` / `unmark <id>` / `unclear <id>` / `audit` / `sample --seed S [--n N]` / `verdict --seed S --miss 2,7 --checker <who>` | The privilege review list and its rulings, the audit model, and sampled checks of the index. Clearing and removing a ruling need a person at a terminal. |
+| `kb models list` / `kb models stop` | Model servers kb started, and stopping them with confirmation that each is gone. |
 | `kb explain <path>` | The `git check-ignore -v` answer for a path under the root: which `.kbignore` rule, file, and line decided it, in a sentence. |
 | `kb hook start\|stop\|compact --phase pre\|post` | The harness hooks as the binary: session-start injection of `§0` and `ATTENTION.md`, stop-blocking when all four state files are 4 hours stale (a `.kb-skip-until` marker opts out until its time), and the compaction guards. |
 | `kb hooks install --harness claude-code [--settings PATH]` | Adds the four hook entries to the harness settings file, by default the user-wide `~/.claude/settings.json`, which applies them to every project; pass a project's `.claude/settings.json` to scope them, idempotently, and reads them back before reporting success. `--harness git` prints what the git hooks already cover and exits non-zero for what they cannot. |
@@ -77,7 +90,7 @@ Then read `WORKING_AGREEMENT.md`. It is short and it points at everything else.
 | `kb registrar run [--deep \| --window-hours H] --transcripts DIR... [--model-url URL] [--model M]` / `apply <proposals.json>` | The daily record-keeping role: coherence via lint, harvest of recent transcripts with key-shaped lines withheld, model proposals (`KB_MODEL_URL`, `KB_MODEL`) validated by lint before they land, rejects written where apply cannot read them, a timestamped report ending with NOT checked this run. |
 | `kb log verify` / `kb log proof <seq>` / `kb log check <seq> <size> <entry_hash> <root> <proof>..` | Verify the append-only ingest log's hash chain and Merkle root, print an inclusion proof for one entry, or check a proof against a root without the log. |
 
-`--root <dir>` or `KB_ROOT` selects the record; the default is the current directory. `--allow-remote-endpoints` or `KB_ALLOW_REMOTE_ENDPOINTS` lets any command contact an endpoint that is not on this machine.
+`--root <dir>` or `KB_ROOT` selects the record; the default is the current directory. `kb ingest` and `kb init` need settings chosen by a person first; `search`, `serve`, `doctor`, and `registrar run` use the approved settings, or the defaults with every guard on, and say which. `--allow-remote-endpoints` or `KB_ALLOW_REMOTE_ENDPOINTS` lets any command contact an endpoint that is not on this machine.
 
 ## The modules, in the order they were built
 
@@ -278,6 +291,31 @@ Why: four clients with four sets of limits is how one of them ends up with none.
 What: one random 32-byte key per machine, created at the first dense ingest with the operating system's random source and stored in hex, mode 0600 in a 0700 directory on Unix. It signs every vector row. A key file that is not 64 hex characters stops the ingest rather than being replaced silently. `KB_MACHINE_KEY` names a different file.
 Why: a vector index is the one store artifact that cannot be regenerated from the files without the model, so it is the one an attacker who ships a `.kb/` would want kept. A signature only this machine can make is what tells kb's own vectors from anyone else's.
 
+### `settings`
+
+What: `kbkit.toml` at the root holds eight guards, each on unless set to false, plus the endpoints and the model launch paths. `kb ingest` and `kb serve` print the guard set, every ingest writes its hash into the log, and in a record the file is in the manifest, so a change is drift until accepted. A file is acted on only when it carries a signature this machine made, under the same machine key that signs vectors; a `kbkit.toml` that arrived with a folder, or was edited by hand, is ignored in favour of the defaults until a person approves it with `kb settings --approve` at a terminal. Three protections are not switches: the secrets scan on record commits, the registrar never writing `§0` or `ATTENTION.md`, and vectors used only when signed here. Turning a guard off frees no measurable memory except `privilege_audit`, which stops the audit model from ever starting.
+Why: every protection can be turned off one at a time, but never silently, and never by a file that came from somewhere else. A downloaded folder that could name a program for kb to start would be a back door.
+
+### `setup` and `settingspage`
+
+What: `kb setup` asks at a terminal, one question per setting, with `?` for the longer explanation and `k` to keep every default, then lays down a record or prepares a folder. The first command that needs settings asks the same questions when a person is at the terminal, and otherwise refuses and names `kb settings --for-user`. The settings page is served on the loopback address only while the command runs, reached through a one-time token in its URL, and accepts a save only from its own origin. A save that turns a guard off, adds a launch path, or points at a remote server is written but not in effect until a person approves it at a terminal; a save that keeps protection is in effect at once.
+Why: first run is a person's choice. An agent can put the choice in front of its person, and can make settings safer, but cannot make them less safe on its own. What the code cannot tell apart is a person and an agent both typing into the same terminal; that remains the operator's to control.
+
+### `privilege`
+
+What: a pattern scan over every document for legal-privilege markings, sealed filings, health-record terms, personnel matters, national ID numbers, and payment card numbers with a real issuer prefix and a valid check digit. A match puts the document on the review list, grouped by identical match, and with the `quarantine_suspects` guard on it is held out of the index until a person rules. `mark` treats every document carrying that match as privileged, now and later. `clear` releases the documents listed; `--all-future` also releases every later document with the same match. Rulings are stored per machine, outside the folder, under hashes keyed with the machine key, so an ID number cannot be recovered from them and a folder cannot arrive with matches already cleared. `sample` draws a seeded set of indexed passages for a person to check, and `verdict` records which should have been privileged, once per sample.
+Why: a path rule is a declaration; the scan, the audit model, and the sampled check are three independent ways of finding where the declarations are wrong. A person decides each case, and the tool makes one decision cover every identical case when that is what the person wants.
+
+### `audit`
+
+What: a small classifier model, separate from the embedder, asked one fixed question about each document at temperature zero, reading its first 12,000 characters with key-shaped lines withheld. It can only add a document to the review list. An answer it cannot give counts as privileged. A document already marked is never sent. The model is either a server at a local URL, checked before ingest starts, or a program and model file kb starts for the run and stops afterwards. Every answer goes into the log with the model's file name and SHA-256.
+Why: the text the model reads is the attacker's text, so the model is allowed to raise an alarm and never to lower one.
+
+### `models`
+
+What: starts a model server from absolute paths for the length of a job, waits for it to answer, and stops it, confirming the process is gone and the port is quiet. A launched embedding model is started again by `search` and `serve` when they need it. The list of servers kb started lives per machine, outside any folder, and a process is matched by its exact name. `kb models list` and `kb models stop` show and end any left running; `doctor` warns about them.
+Why: a model resident in memory that nobody remembers starting is memory the machine does not get back.
+
 ### `packaging`
 
 What: the release scripts and runbook in `packaging/`, described in `packaging/RELEASE.md`. The source manifest covers them. The release builds map the build machine's paths out of the binaries, so no user name or home directory is embedded in them. The macOS artifact is a dmg whose window holds one signed, notarized installer package that puts `kb` in `/opt/kbkit/bin`, this README beside it under `share/doc`, and a `/etc/paths.d/kbkit` entry so new terminals find it; it touches no directory a user might own; the window's background is drawn by `packaging/dmg/make_background.swift` and committed as a picture.
@@ -286,12 +324,12 @@ Why: the source manifest is the identity; the artifacts are derived, and the pag
 ## Not built yet
 
 - Floor calibration tooling: see `floor` above.
-- PDF, EPUB, and email readers, the sealed privileged store, and the signal extractors other than dates: see the engine section and `docs/ROADMAP.md`.
+- PDF, EPUB, and email readers, the sealed privileged store with per-user identity, and the signal extractors other than dates: see the engine section and `docs/ROADMAP.md`.
 - The registrar's reading half: see `registrar` above.
 
 ## Security review and its limits
 
-What has been done, as of the release this README ships with. The author reviewed this code with automated code-review agents: four passes for correctness, dead code, and fail-open paths; one for public exposure; one adversarial pass with an attacker model covering destruction of the user's data, hostile documents, hostile endpoints, the local server, the model as attacker, and the supply chain; and a final ten-lens pass whose findings were each attacked by independent refuters before being fixed. Fixed behaviours that can be exercised in a throwaway record are selftest controls driven to fail and to pass on every run; the chunker rules are tests under `tests/`. At that release `cargo audit` reported no advisories over the dependency tree, and the crate contains no `unsafe` code. No path was found for ingested content, a `.kbignore`, a model reply, an HTTP body, or a JSON-RPC line to reach a process spawn, a shell, or a write outside the store and the record.
+What has been done, as of the release this README ships with. The author reviewed this code with automated code-review agents: four passes for correctness, dead code, and fail-open paths; one for public exposure; one adversarial pass with an attacker model covering destruction of the user's data, hostile documents, hostile endpoints, the local server, the model as attacker, and the supply chain; a ten-lens pass whose findings were each attacked by independent refuters; and, for the settings, privilege review, audit model, and model launcher added in 0.1.6, one security review and one correctness review of the new code, whose findings were fixed and re-tested. Fixed behaviours that can be exercised in a throwaway record are selftest controls driven to fail and to pass on every run; the chunker rules are tests under `tests/`. At that release `cargo audit` reported no advisories over the dependency tree, and the crate contains no `unsafe` code. No path was found for ingested content, a `.kbignore`, a model reply, an HTTP body, or a JSON-RPC line to reach a process spawn, a shell, or a write outside the store and the record. The only programs kb starts are git, the operating system's own tools for disk, memory, and process checks, and model servers named by absolute path in settings a person approved on this machine.
 
 What has not been done. No independent third party has audited this code. There has been no penetration test, no bug bounty, and no formal verification. The reviewers were the author and automated agents reading the same source, with the blind spots that implies.
 

@@ -97,6 +97,7 @@ find "$PKGROOT" -type d -exec chmod 755 {} +
 chmod 644 "$PKGROOT/opt/kbkit/share/doc/README.md" "$PKGROOT/opt/kbkit/share/doc/LICENSE" "$PKGROOT/private/etc/paths.d/kbkit"
 codesign --force --options runtime --timestamp $KEYCHAIN_ARG --sign "$SIGN_IDENTITY" "$PKGROOT/opt/kbkit/bin/kb"
 codesign --verify --strict --verbose=2 "$PKGROOT/opt/kbkit/bin/kb"
+cp "$PKGROOT/opt/kbkit/bin/kb" "$REPO/$OUT/kb-macos-arm64"
 PKG="$STAGE/dmg/Install kbkit.pkg"
 mkdir -p "$STAGE/dmg/.background"
 pkgbuild --root "$PKGROOT" --identifier com.xetenet.kbkit --version "$VERSION" --install-location / --ownership recommended "$STAGE/unsigned.pkg"

@@ -1,6 +1,6 @@
-# Roadmap: not built
+# Roadmap
 
-Design notes for later versions. Nothing in this file describes the shipped binary; the README does that.
+Design notes for later versions. The sections marked BUILT IN 0.1.6 describe what shipped, and the README is the authority on how it behaves; everything else here is not built.
 
 ## Requirements as stated
 
@@ -26,14 +26,14 @@ Design notes for later versions. Nothing in this file describes the shipped bina
 
 ## Added 2026-09-22, later the same day
 
-### Marks are checked three ways (0.1.5)
+### Marks are checked three ways (BUILT IN 0.1.6)
 
 - The path mark in `.kbignore` stays the declaration. The ingest report counts every file skipped for it and names each only by a hash of its path.
 - Content as a second opinion: privilege-shaped headers and identifiers put an unmarked file on a review list; `--quarantine-suspects` holds those out of the index until a person decides.
 - A separate small classifier model, pinned by name and hash, asked one fixed question per document at temperature zero. It may only escalate a document to the review list; it can never clear a human mark, because the text it reads is the attacker's text. Agreements and escalations go in the Merkle log with the model id.
 - Sampled human verdicts over the index, reusing `migrate sample` and `verdict`, give a dated miss count per checker.
 
-### Every guard has a switch, and off is never silent (0.1.5)
+### Every guard has a switch, and off is never silent (BUILT IN 0.1.6)
 
 - `kbkit.toml` at the root, `[guards]` table, every guard on by default, one line to turn one off. Per-run flags remain for one-offs.
 - Every ingest report and every `kb serve` start prints the guard set; the Merkle log records its hash per ingest; the file is manifest-tracked so a change is drift until accepted and dated.
@@ -54,12 +54,12 @@ Design notes for later versions. Nothing in this file describes the shipped bina
 - Policy changes are logged under the person who made them; `kb doctor` shows the effective policy per user; a forbidden call gets a refusal that names the policy.
 - Defaults: operator mode off unless asked for; guard changes locked even in operator mode until the owner loosens that in one logged line.
 
-### First run is a setup, not a default (0.1.5)
+### First run is a setup, not a default (BUILT IN 0.1.6)
 
 - The installers launch nothing: the macOS package ships without scripts and the archives have no installer. The binary detects a first run itself: any command against a root with no `kbkit.toml`.
 - At a terminal the command stops and opens `kb setup`: one question per setting with its default and a one-line explanation, `?` for the longer explainer, "keep everything" in one keystroke. It writes the settings file, prints the guard set, and logs that setup ran under the user who ran it.
 - Not at a terminal, the command refuses with an offer: "first run: settings have not been chosen; run `kb settings --for-user` to open them for the person you work for, then retry." A delegate does not choose the owner's settings by omission, but it can put them in front of the owner.
 - `kb settings --for-user` serves the page on the loopback and opens it in the user's desktop browser; with no desktop it prints one line with the address for the human. It waits until the person saves or a timeout passes and exits zero on save, so the agent's next call works. The save is logged as "opened by an agent, saved by the user."
-- Limit in 0.1.5: the agent that launched the page could post to it, since the one-time token exists on the same machine. Human-in-the-loop is a convention until 0.2, where saving requires the user's passphrase and the delegation lock applies.
+- Limit in 0.1.6: the agent that launched the page can post to it, since the one-time token exists on the same machine. A post that lowers protection is written but not in effect until a person approves it at a terminal; one that keeps or raises protection takes effect at once. Saving with the user's passphrase and the delegation lock come in 0.2.
 - `kb settings` serves one page on the loopback with every setting, its value, and its tooltip, opens it in the browser, runs only while the command runs, and authenticates the page with a one-time token in its URL. Same schema and same file as the wizard.
 - No nagging after the first run; the file is the record and a change shows as drift in `kb verify`.
