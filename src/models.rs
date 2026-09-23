@@ -66,11 +66,13 @@ pub fn alive(pid: u32, exe: &str) -> bool {
             image == name && p == pid.to_string()
         })
     } else {
+        // Linux prints the name cut to 15 characters; macOS prints the full path.
         let out = match Command::new("ps").args(["-p", &pid.to_string(), "-o", "comm="]).output() {
             Ok(o) => String::from_utf8_lossy(&o.stdout).trim().to_lowercase(),
             Err(_) => return false,
         };
-        !out.is_empty() && out == name.chars().take(15).collect::<String>()
+        let base = Path::new(&out).file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+        !base.is_empty() && (base == name || (cfg!(target_os = "linux") && base == name.chars().take(15).collect::<String>()))
     }
 }
 
