@@ -11,6 +11,8 @@ pub const HASHES_FILE: &str = "model-hashes.json";
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct Entry {
+    #[serde(default)]
+    pub root: String,
     pub pid: u32,
     pub exe: String,
     pub port: u16,
@@ -18,28 +20,57 @@ pub struct Entry {
     pub started: String,
 }
 
+fn machine_dir() -> Option<PathBuf> {
+    crate::machinekey::default_path().and_then(|p| p.parent().map(|d| d.to_path_buf()))
+}
+
+fn root_key(store_dir: &Path) -> String {
+    crate::paths::display_path(&store_dir.canonicalize().unwrap_or_else(|_| store_dir.to_path_buf()))
+}
+
+fn all_records() -> Vec<Entry> {
+    machine_dir().and_then(|d| std::fs::read(d.join(MODELS_FILE)).ok()).and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+}
+
 fn records(store_dir: &Path) -> Vec<Entry> {
-    std::fs::read(store_dir.join(MODELS_FILE)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+    let k = root_key(store_dir);
+    all_records().into_iter().filter(|e| e.root == k).collect()
 }
 
 fn write_records(store_dir: &Path, v: &[Entry]) -> Result<()> {
-    std::fs::create_dir_all(store_dir)?;
-    atomic_write_like(&store_dir.join(MODELS_FILE), &serde_json::to_vec_pretty(v)?, private_perms())
+    let dir = machine_dir().context("no place for the model registry: set KB_MACHINE_KEY, or APPDATA on Windows, or HOME elsewhere")?;
+    std::fs::create_dir_all(&dir)?;
+    let k = root_key(store_dir);
+    let mut all: Vec<Entry> = all_records().into_iter().filter(|e| e.root != k).collect();
+    all.extend(v.iter().cloned().map(|mut e| {
+        e.root = k.clone();
+        e
+    }));
+    atomic_write_like(&dir.join(MODELS_FILE), &serde_json::to_vec_pretty(&all)?, private_perms())
 }
 
 pub fn alive(pid: u32, exe: &str) -> bool {
-    let out = if cfg!(windows) {
-        Command::new("tasklist").args(["/FI", &format!("PID eq {pid}"), "/FO", "CSV", "/NH"]).output()
+    let name = Path::new(exe).file_name().map(|s| s.to_string_lossy().to_lowercase()).unwrap_or_default();
+    if name.is_empty() {
+        return false;
+    }
+    if cfg!(windows) {
+        let out = match Command::new("tasklist").args(["/FI", &format!("PID eq {pid}"), "/FO", "CSV", "/NH"]).output() {
+            Ok(o) => String::from_utf8_lossy(&o.stdout).to_string(),
+            Err(_) => return false,
+        };
+        out.lines().any(|l| {
+            let mut cols = l.split("\",\"").map(|c| c.trim_matches('"').to_lowercase());
+            let image = cols.next().unwrap_or_default();
+            let p = cols.next().unwrap_or_default();
+            image == name && p == pid.to_string()
+        })
     } else {
-        Command::new("ps").args(["-p", &pid.to_string(), "-o", "comm="]).output()
-    };
-    match out {
-        Ok(o) => {
-            let text = String::from_utf8_lossy(&o.stdout).to_lowercase();
-            let stem = Path::new(exe).file_stem().map(|s| s.to_string_lossy().to_lowercase()).unwrap_or_default();
-            !stem.is_empty() && text.contains(&stem)
-        }
-        Err(_) => false,
+        let out = match Command::new("ps").args(["-p", &pid.to_string(), "-o", "comm="]).output() {
+            Ok(o) => String::from_utf8_lossy(&o.stdout).trim().to_lowercase(),
+            Err(_) => return false,
+        };
+        !out.is_empty() && out == name.chars().take(15).collect::<String>()
     }
 }
 
@@ -73,9 +104,10 @@ pub fn stop_all(store_dir: &Path) -> Result<Vec<(Entry, bool)>> {
     Ok(out)
 }
 
-pub fn model_id(store_dir: &Path, model: &Path) -> Result<String> {
+pub fn model_id(model: &Path) -> Result<String> {
     let meta = std::fs::metadata(model).with_context(|| format!("model file {}", model.display()))?;
     let stamp = format!("{}|{}|{:?}", model.display(), meta.len(), meta.modified().ok());
+    let store_dir = machine_dir().context("no place for the model hash cache")?;
     let hp = store_dir.join(HASHES_FILE);
     let mut cache: std::collections::BTreeMap<String, String> = std::fs::read(&hp).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
     let digest = match cache.get(&stamp) {
@@ -83,7 +115,7 @@ pub fn model_id(store_dir: &Path, model: &Path) -> Result<String> {
         None => {
             let d = crate::manifest::sha256_path(model)?;
             cache.insert(stamp, d.clone());
-            std::fs::create_dir_all(store_dir)?;
+            std::fs::create_dir_all(&store_dir)?;
             atomic_write_like(&hp, &serde_json::to_vec_pretty(&cache)?, private_perms())?;
             d
         }
@@ -110,6 +142,9 @@ pub fn launch(store_dir: &Path, server: &Path, model: &Path, port: u16, extra: &
 }
 
 pub fn launch_with(store_dir: &Path, server: &Path, prefix: &[&str], model: &Path, port: u16, extra: &[&str], wait: Duration) -> Result<Launched> {
+    if !server.is_absolute() || !model.is_absolute() {
+        bail!("model server and model file must be absolute paths; got {} and {}", server.display(), model.display());
+    }
     if !server.is_file() {
         bail!("model server {} does not exist", server.display());
     }
@@ -117,7 +152,7 @@ pub fn launch_with(store_dir: &Path, server: &Path, prefix: &[&str], model: &Pat
     if healthy(&url) {
         bail!("something already answers on {url}; point the settings at it as a url, or choose another port");
     }
-    let model_id = model_id(store_dir, model)?;
+    let model_id = model_id(model)?;
     let port_s = port.to_string();
     let model_s = model.to_string_lossy().to_string();
     let mut args: Vec<&str> = prefix.to_vec();
@@ -127,7 +162,7 @@ pub fn launch_with(store_dir: &Path, server: &Path, prefix: &[&str], model: &Pat
     let pid = child.id();
     let exe = server.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
     let mut rec = records(store_dir);
-    rec.push(Entry { pid, exe: exe.clone(), port, model: model_id.clone(), started: now_utc() });
+    rec.push(Entry { root: root_key(store_dir), pid, exe: exe.clone(), port, model: model_id.clone(), started: now_utc() });
     write_records(store_dir, &rec)?;
     let mut me = Launched { child: Some(child), pid, url, model_id, exe, store_dir: store_dir.to_path_buf() };
     let deadline = Instant::now() + wait;
@@ -155,7 +190,11 @@ impl Launched {
             let _ = c.kill();
             let _ = c.wait();
         }
-        let gone = !alive(self.pid, &self.exe);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while (alive(self.pid, &self.exe) || healthy(&self.url)) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(200));
+        }
+        let gone = !alive(self.pid, &self.exe) && !healthy(&self.url);
         let rec: Vec<Entry> = records(&self.store_dir).into_iter().filter(|e| e.pid != self.pid).collect();
         write_records(&self.store_dir, &rec)?;
         Ok(gone)

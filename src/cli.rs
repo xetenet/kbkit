@@ -63,8 +63,8 @@ pub enum Cmd {
     Ingest {
         #[arg(long, env = "KB_EMBED_URL")]
         embed_url: Option<String>,
-        #[arg(long, env = "KB_EMBED_MODEL", default_value = DEFAULT_MODEL)]
-        embed_model: String,
+        #[arg(long, env = "KB_EMBED_MODEL")]
+        embed_model: Option<String>,
         #[arg(long, env = "KB_QUERY_INSTRUCT", default_value = "")]
         query_instruct: String,
         #[arg(long, env = "KB_RERANK_URL")]
@@ -312,7 +312,11 @@ pub enum PrivilegeCmd {
     #[command(about = "List the review list: every group of identical privileged-looking matches and the documents carrying them")]
     Review,
     #[command(about = "Clear every document carrying this match; a person runs this at a terminal")]
-    Clear { id: String },
+    Clear {
+        id: String,
+        #[arg(long)]
+        all_future: bool,
+    },
     #[command(about = "Mark every document carrying this match privileged, now and in later ingests")]
     Mark { id: String },
     #[command(about = "List cleared matches")]
@@ -326,9 +330,9 @@ pub enum PrivilegeCmd {
     #[command(about = "Ask the audit model about every indexed document; it can only add to the review list")]
     Audit,
     #[command(about = "Draw a seeded sample of indexed passages for a person to check")]
-    Sample { #[arg(long, default_value_t = 40)] n: usize, #[arg(long, default_value_t = 1)] seed: u64 },
+    Sample { #[arg(long, default_value_t = 40)] n: usize, #[arg(long)] seed: u64 },
     #[command(about = "Record which sampled passages should have been privileged; once per sample")]
-    Verdict { #[arg(long, default_value_t = 1)] seed: u64, #[arg(long, default_value = "")] miss: String, #[arg(long)] checker: String },
+    Verdict { #[arg(long)] seed: u64, #[arg(long, default_value = "")] miss: String, #[arg(long)] checker: String },
 }
 
 #[derive(Subcommand)]
@@ -371,7 +375,7 @@ fn chosen(root: &Root) -> Result<crate::settings::Settings> {
     let stdin = std::io::stdin();
     let mut input = stdin.lock();
     let mut out = std::io::stdout();
-    let a = crate::setup::Wizard::new(&mut input, &mut out).run(&root.dir, false, &probe_embed, &probe_rerank)?;
+    let a = crate::setup::Wizard::new(&mut input, &mut out).run(&root.dir, false, true, &probe_embed, &probe_rerank)?;
     let mut s = a.settings;
     s.save(&root.dir, "first-run setup at a terminal")?;
     Ok(s)
@@ -427,6 +431,34 @@ fn local_only(urls: &[Option<&str>], allow_remote: bool) -> Result<()> {
     crate::netclient::require_local(urls, allow_remote).map_err(|e| anyhow::anyhow!(e))
 }
 
+fn for_reading(root: &Root) -> crate::settings::Settings {
+    match crate::settings::load_trusted(&root.dir) {
+        Ok(crate::settings::Trust::Approved(s)) => s,
+        Ok(crate::settings::Trust::Unapproved(_)) => {
+            eprintln!("kb: the kbkit.toml here is not approved on this machine; using the defaults, every guard on. {}", crate::settings::unapproved_offer(&root.dir));
+            crate::settings::Settings::defaults()
+        }
+        Ok(crate::settings::Trust::Missing) => {
+            eprintln!("kb: no kbkit.toml here; using the defaults, every guard on. Choose settings with kb setup, or kb settings --for-user from an agent.");
+            crate::settings::Settings::defaults()
+        }
+        Err(e) => {
+            eprintln!("kb: kbkit.toml cannot be read ({e}); using the defaults, every guard on");
+            crate::settings::Settings::defaults()
+        }
+    }
+}
+
+fn launch_embedder_for_queries(root: &Root, s: &crate::settings::Settings, needed: bool) -> Result<Option<crate::models::Launched>> {
+    let l = &s.embed_launch;
+    if !needed || l.server_path.trim().is_empty() || l.model_path.trim().is_empty() || !Store::at(&root.dir).vindex_exists() {
+        return Ok(None);
+    }
+    let port = if l.port == 0 { 8094 } else { l.port };
+    eprintln!("kb: starting the embedding model for these queries; it stops when kb exits");
+    Ok(Some(crate::models::launch(&Store::at(&root.dir).dir, std::path::Path::new(l.server_path.trim()), std::path::Path::new(l.model_path.trim()), port, &["--embedding"], std::time::Duration::from_secs(300))?))
+}
+
 fn chosen_unsaved(root: &Root) -> Result<crate::settings::Settings> {
     if !crate::settings::is_interactive() {
         bail!(crate::settings::first_run_offer(&root.dir));
@@ -435,7 +467,7 @@ fn chosen_unsaved(root: &Root) -> Result<crate::settings::Settings> {
     let stdin = std::io::stdin();
     let mut input = stdin.lock();
     let mut out = std::io::stdout();
-    Ok(crate::setup::Wizard::new(&mut input, &mut out).run(&root.dir, true, &probe_embed, &probe_rerank)?.settings)
+    Ok(crate::setup::Wizard::new(&mut input, &mut out).run(&root.dir, true, true, &probe_embed, &probe_rerank)?.settings)
 }
 
 fn privilege_cmd(root: &Root, cmd: PrivilegeCmd, allow_remote: bool) -> Result<i32> {
@@ -458,14 +490,18 @@ fn privilege_cmd(root: &Root, cmd: PrivilegeCmd, allow_remote: bool) -> Result<i
                 }
             }
             if !r.groups.is_empty() {
-                println!("rule on a group: kb privilege mark <id> (privileged, every identical case) or kb privilege clear <id> (not privileged, every identical case)");
+                println!("rule on a group: kb privilege mark <id> marks every document with that match privileged, now and later; kb privilege clear <id> releases the documents listed, and --all-future also releases every later document carrying the same match");
             }
             Ok(0)
         }
-        PrivilegeCmd::Clear { id } => {
+        PrivilegeCmd::Clear { id, all_future } => {
             keyboard_only("clearing a match")?;
-            let g = pv::rule(&root.dir, &id, pv::Ruled::Cleared)?;
-            println!("cleared {} ({}); {} document(s) now, and every later identical case, are not held for it", g.id, g.rule, g.docs.len());
+            let g = pv::rule(&root.dir, &id, pv::Ruled::Cleared { all_future })?;
+            if all_future {
+                println!("cleared {} ({}) for the {} document(s) listed and for every later document carrying the same match", g.id, g.rule, g.docs.len());
+            } else {
+                println!("cleared {} ({}) for the {} document(s) listed; a later document with the same match is listed again", g.id, g.rule, g.docs.len());
+            }
             Ok(0)
         }
         PrivilegeCmd::Mark { id } => {
@@ -505,30 +541,48 @@ fn privilege_cmd(root: &Root, cmd: PrivilegeCmd, allow_remote: bool) -> Result<i
             let a = crate::audit::Auditor::start(&store.dir, &s, allow_remote)?.context("no audit model or server is configured in kbkit.toml; run kb settings")?;
             let docs = store.load_docs()?;
             let mut review = pv::load_review(&store)?;
-            let (mut checked, mut escalated) = (0usize, 0usize);
+            let (mut checked, mut escalated, mut unreadable) = (0usize, 0usize, 0usize);
             let mut log = MerkleLog::open(&store.dir.join(LOG_FILE))?;
             let cfg_hash = store.load_config()?.embed_config_hash();
-            for (rel, d) in &docs {
-                let text = match std::fs::read(root.dir.join(rel)) {
-                    Ok(b) => String::from_utf8_lossy(&b).to_string(),
-                    Err(_) => continue,
+            let key = pv::key()?;
+            let canon_root = root.dir.canonicalize()?;
+            for rel in docs.keys() {
+                let rp = std::path::Path::new(rel);
+                let inside = !rp.is_absolute() && !rp.components().any(|c| matches!(c, std::path::Component::ParentDir));
+                let p = canon_root.join(rel);
+                let plain_file = std::fs::symlink_metadata(&p).map(|m| m.file_type().is_file() && m.len() <= crate::ingest::MAX_FILE_BYTES).unwrap_or(false);
+                let bytes = if inside && plain_file { std::fs::read(&p).ok() } else { None };
+                let bytes = match bytes {
+                    Some(b) => b,
+                    None => {
+                        unreadable += 1;
+                        continue;
+                    }
                 };
+                let hash = crate::kbtypes::digest_bytes(&bytes);
                 checked += 1;
-                let answer = a.ask(&text);
-                let esc = !matches!(answer, Ok(false));
-                let hit = pv::audit_hit(rel, &d.hash);
-                if esc && !s.privilege.cleared.iter().any(|r| r.match_sha256 == hit.match_sha256) {
+                let answer = a.ask(&String::from_utf8_lossy(&bytes));
+                let mut hits = std::collections::BTreeSet::new();
+                if !matches!(answer, Ok(false)) {
+                    hits.insert(pv::audit_hit(&key, rel, &hash));
+                }
+                let esc = matches!(pv::judge(&hits, &s, &hash), pv::Verdict::Suspect(_));
+                if esc {
                     escalated += 1;
+                    let hit = hits.iter().next().cloned().expect("an escalation carries its hit");
                     let id = pv::group_id(&hit.rule, &hit.match_sha256);
                     if !review.groups.iter().any(|g| g.id == id) {
-                        review.groups.push(pv::Group { id, rule: hit.rule.clone(), match_sha256: hit.match_sha256.clone(), docs: vec![rel.clone()] });
+                        review.groups.push(pv::Group { id, rule: hit.rule.clone(), match_sha256: hit.match_sha256.clone(), docs: vec![rel.clone()], doc_hashes: vec![hash.clone()] });
                     }
                 }
-                log.append("audit", &serde_json::json!({ "path": rel, "hash": d.hash, "model": a.model_id, "answer": match &answer { Ok(true) => "privileged".to_string(), Ok(false) => "not privileged".to_string(), Err(e) => format!("undecided: {e}") }, "escalated": esc }), &cfg_hash)?;
+                log.append("audit", &serde_json::json!({ "path": format!("<held {}>", &crate::kbtypes::digest_text(rel)[..16]), "hash": hash, "model": a.model_id, "answer": match &answer { Ok(true) => "privileged".to_string(), Ok(false) => "not privileged".to_string(), Err(e) => format!("undecided: {e}") }, "escalated": esc }), &cfg_hash)?;
             }
             pv::save_review(&store, &review)?;
             let note = a.finish()?;
-            println!("audit: {checked} document(s) checked, {escalated} added to the review list; nothing was cleared");
+            println!("audit: {checked} document(s) checked, {escalated} added to the review list, {unreadable} could not be read here; nothing was cleared");
+            if escalated > 0 {
+                println!("documents added here stay indexed and searchable until the next kb ingest, which holds them out while the quarantine_suspects guard is on");
+            }
             println!("{note}");
             Ok(0)
         }
@@ -587,7 +641,7 @@ pub fn run(cli: Cli) -> Result<i32> {
             let mut input = stdin.lock();
             let mut out = std::io::stdout();
             let record_default = root.path(crate::paths::FILE_ARCHIVAL).exists() || std::fs::read_dir(&root.dir).map(|mut d| d.next().is_none()).unwrap_or(true);
-            let a = crate::setup::Wizard::new(&mut input, &mut out).run(&root.dir, record_default, &probe_embed, &probe_rerank)?;
+            let a = crate::setup::Wizard::new(&mut input, &mut out).run(&root.dir, record_default, false, &probe_embed, &probe_rerank)?;
             match a.kind {
                 crate::setup::Kind::Record { owner, project } => {
                     let code = init::run(&root, &init::Opts { owner, project, force: false, selftest: true, quiet: false, settings: Some(a.settings) })?;
@@ -638,9 +692,15 @@ pub fn run(cli: Cli) -> Result<i32> {
             } else {
                 println!("open this page on this machine and press Save: {}", served.url);
             }
-            if served.wait(std::time::Duration::from_secs(timeout_min * 60)) {
+            if let Some(lowered) = served.wait(std::time::Duration::from_secs(timeout_min * 60)) {
                 let s = crate::settings::Settings::load_or_defaults(&root.dir)?;
                 println!("saved: {}", s.guard_line());
+                if lowered {
+                    if crate::settings::is_interactive() {
+                        return Ok(if approve_at_terminal(&root.dir, &s)? { 0 } else { 1 });
+                    }
+                    println!("these settings lower protection, so kb keeps using the last approved settings (or the defaults) until a person runs kb settings --approve at a terminal");
+                }
                 Ok(0)
             } else {
                 println!("not saved within {timeout_min} minutes; nothing changed");
@@ -734,31 +794,38 @@ pub fn run(cli: Cli) -> Result<i32> {
             }
         }
         Cmd::Ingest { embed_url, embed_model, query_instruct, rerank_url, include_privileged } => {
+            if include_privileged {
+                keyboard_only("--include-privileged")?;
+            }
             let s = chosen(&root)?;
             let allow = allow_remote || !s.guard("endpoint_locality");
             let embed_url = embed_url.or_else(|| s.embed_url());
             let rerank_url = rerank_url.or_else(|| s.rerank_url());
-            let embed_model = if s.endpoints.embed_model.trim().is_empty() { embed_model } else { s.endpoints.embed_model.trim().to_string() };
+            let embed_model = embed_model.or_else(|| Some(s.endpoints.embed_model.trim().to_string()).filter(|m| !m.is_empty())).unwrap_or_else(|| DEFAULT_MODEL.to_string());
             local_only(&[embed_url.as_deref(), rerank_url.as_deref()], allow)?;
             let report = ingest::run(&root.dir, &ingest::Opts { embed_url, embed_model, query_instruct, rerank_url, retry_base_secs: 5, include_privileged, key_file: None, settings: s, allow_remote: allow })?;
             ingest::print(&report);
             Ok(if report.clean() { 0 } else { 1 })
         }
         Cmd::Search { query, k, json, full } => {
-            let s = chosen(&root)?;
+            let s = for_reading(&root);
             let (embed_at, rerank_at) = search::endpoints(&root.dir, None, None, false)?;
             local_only(&[embed_at.as_deref(), rerank_at.as_deref()], allow_remote || !s.guard("endpoint_locality"))?;
-            let answer = search::run(&root.dir, &query, &search::Opts { k, full })?;
+            let launched = launch_embedder_for_queries(&root, &s, embed_at.is_none())?;
+            let answer = search::run(&root.dir, &query, &search::Opts { k, full, embed_url: launched.as_ref().map(|l| l.url.clone()) })?;
+            drop(launched);
             search::print(&answer, json)?;
             Ok(0)
         }
         Cmd::Serve { stdio, http, embed_url, rerank_url, no_embed, http_allow_remote } => {
-            let s = chosen(&root)?;
+            let s = for_reading(&root);
             let http_allow_remote = http_allow_remote || !s.guard("http_loopback");
             eprintln!("kb: {}", s.guard_line());
             let (embed_at, rerank_at) = search::endpoints(&root.dir, embed_url.clone(), rerank_url.clone(), no_embed)?;
             local_only(&[embed_at.as_deref(), rerank_at.as_deref()], allow_remote || !s.guard("endpoint_locality"))?;
-            eprintln!("kb: query text is sent to embed {} and rerank {}", embed_at.as_deref().unwrap_or("nowhere (lexical only)"), rerank_at.as_deref().unwrap_or("nowhere"));
+            let launched = if no_embed { None } else { launch_embedder_for_queries(&root, &s, embed_at.is_none())? };
+            let embed_url = embed_url.or_else(|| launched.as_ref().map(|l| l.url.clone()));
+            eprintln!("kb: query text is sent to embed {} and rerank {}", embed_url.as_deref().or(embed_at.as_deref()).unwrap_or("nowhere (lexical only)"), rerank_at.as_deref().unwrap_or("nowhere"));
             let server = Arc::new(search::open(&root.dir, embed_url, rerank_url, no_embed)?);
             match http {
                 Some(bind) if stdio => {
@@ -966,7 +1033,7 @@ pub fn run(cli: Cli) -> Result<i32> {
         },
         Cmd::Registrar { cmd } => match cmd {
             RegistrarCmd::Run { deep, model_url, model, transcripts, window_hours } => {
-                let s = chosen(&root)?;
+                let s = for_reading(&root);
                 local_only(&[model_url.as_deref()], allow_remote || !s.guard("endpoint_locality"))?;
                 let o = registrar::run(&root, &registrar::Opts { deep, model_url, model, transcripts, window_hours })?;
                 println!("report {}", o.report_path.display());

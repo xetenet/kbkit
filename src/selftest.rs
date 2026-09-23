@@ -214,10 +214,10 @@ fn check_dense_ingest(tmp: &Path, fake: &FakeEmbed) -> Result<Check> {
     let second = ingest::run(&corpus, &opts)?;
     let foreign = ingest::Opts { key_file: Some(tmp.join("other-machine.key")), ..ingest::Opts { embed_url: Some(fake.url.clone()), embed_model: "fake".into(), query_instruct: String::new(), rerank_url: None, retry_base_secs: 0, include_privileged: false, key_file: None, settings: crate::settings::Settings::defaults(), allow_remote: false } };
     let third = ingest::run(&corpus, &foreign)?;
-    let foreign_search = search::run(&corpus.canonicalize()?, "Kepler wrote three laws", &search::Opts { k: 3, full: false })?;
+    let foreign_search = search::run(&corpus.canonicalize()?, "Kepler wrote three laws", &search::Opts { k: 3, full: false, embed_url: None })?;
     let foreign_refused = foreign_search.retrieval != "hybrid";
     let fourth = ingest::run(&corpus, &opts)?;
-    let answer = search::run(&corpus.canonicalize()?, "Kepler wrote three laws", &search::Opts { k: 3, full: false })?;
+    let answer = search::run(&corpus.canonicalize()?, "Kepler wrote three laws", &search::Opts { k: 3, full: false, embed_url: None })?;
     let top = answer.passages.first();
     let top_is_three = top.map(|p| p.doc.ends_with("three.md")).unwrap_or(false);
     let dense_ranked = top.map(|p| p.ranks.contains_key("dense")).unwrap_or(false);
@@ -723,20 +723,26 @@ fn check_privilege_review(tmp: &Path) -> Result<Check> {
     };
     let child_clear = kb_child(&["--root", &dir.to_string_lossy(), "privilege", "clear", &two.id])?;
     let clear_needs_person = child_clear.status.code() == Some(2) && String::from_utf8_lossy(&child_clear.stderr).contains("a person runs it at a terminal");
-    crate::privilege::rule(&dir, &two.id, crate::privilege::Ruled::Cleared)?;
+    crate::privilege::rule(&dir, &two.id, crate::privilege::Ruled::Cleared { all_future: false })?;
     crate::privilege::rule(&dir, &ssn.id, crate::privilege::Ruled::Marked)?;
     fs::write(dir.join("f.md"), format!("# F\n\nAnother record carrying 123-45-6789 again.\n\n{para}\n"))?;
+    fs::write(dir.join("g.md"), format!("# G\n\nA later attorney-client memo nobody has reviewed.\n\n{para}\n"))?;
     let s2 = Settings::load(&dir)?.context("settings vanished")?;
     let second = ingest::run(&dir, &opts_with(tmp, s2.clone(), None))?;
     let docs = store.load_docs()?;
     let cleared_both = docs.contains_key("a.md") && docs.contains_key("b.md");
-    let near_still_held = second.files_quarantined == vec!["c.md".to_string()];
+    let near_still_held = second.files_quarantined == vec!["c.md".to_string(), "g.md".to_string()];
+    let later_group = crate::privilege::load_review(&store)?.groups.into_iter().find(|g| g.id == two.id).context("the later attorney-client document was not listed")?;
+    crate::privilege::rule(&dir, &later_group.id, crate::privilege::Ruled::Cleared { all_future: true })?;
+    let after_all = ingest::run(&dir, &opts_with(tmp, Settings::load(&dir)?.context("settings vanished")?, None))?;
+    let all_future_released = after_all.files_quarantined == vec!["c.md".to_string()] && store.load_docs()?.contains_key("g.md");
+    let settings_text_clean = !fs::read_to_string(Settings::path(&dir))?.contains("match_sha256");
     let marked_skipped = second.files_marked_privileged == 2 && !docs.contains_key("d.md") && !docs.contains_key("f.md") && second.files_privileged.iter().all(|p| p.starts_with("<privileged "));
     let mut loose = s2.clone();
     loose.guards.insert("quarantine_suspects".into(), false);
     let third = ingest::run(&dir, &opts_with(tmp, loose, None))?;
     let listed_not_held = third.files_quarantined.is_empty() && store.load_docs()?.contains_key("c.md") && third.review_groups >= 1;
-    Ok(check("privilege.review", held && near_still_held && marked_skipped && clear_needs_person, cleared_both && listed_not_held, "privileged-looking files are held out and grouped by identical match; clearing needs a person at a terminal; one clearing releases both identical cases while a near-identical one stays held; one mark skips the file and a later file with the same match, both named only by hash; with quarantine off a suspect is indexed and still listed"))
+    Ok(check("privilege.review", held && near_still_held && marked_skipped && clear_needs_person, cleared_both && listed_not_held && all_future_released && settings_text_clean, "privileged-looking files are held out and grouped by identical match; clearing needs a person at a terminal; one clearing releases both identical cases, while a near-identical one and a later document with the same match stay held until the match is cleared with --all-future; rulings live outside kbkit.toml; one mark skips the file and a later file with the same match, both named only by hash; with quarantine off a suspect is indexed and still listed"))
 }
 
 fn check_audit(tmp: &Path, fake: &FakeEmbed) -> Result<Check> {
@@ -758,14 +764,18 @@ fn check_audit(tmp: &Path, fake: &FakeEmbed) -> Result<Check> {
     let s = Settings::load(&dir)?.context("settings vanished")?;
     let r = ingest::run(&dir, &opts_with(tmp, s.clone(), None))?;
     let docs = store.load_docs()?;
-    let escalated = r.audit_checked == 3 && r.audit_escalated == 2 && r.audit_undecided == 1 && r.files_quarantined.len() == 2 && docs.contains_key("y.md") && pre.audit_checked == 4;
+    let pattern_kept = pre.files_quarantined.contains(&"w.md".to_string());
+    let escalated = pattern_kept && r.audit_checked == 3 && r.audit_escalated == 2 && r.audit_undecided == 1 && r.files_quarantined.len() == 2 && docs.contains_key("y.md") && pre.audit_checked == 4;
     let mark_kept = !docs.contains_key("w.md") && r.files_marked_privileged == 1;
     let log = fs::read_to_string(store.dir.join(LOG_FILE))?;
     let logged = log.contains("\"kind\":\"audit\"") && log.contains(&format!("server at {}", fake.url));
     let mut off = s.clone();
     off.guards.insert("privilege_audit".into(), false);
     let r_off = ingest::run(&dir, &opts_with(tmp, off, None))?;
-    Ok(check("privilege.audit", escalated && mark_kept, logged && r_off.audit_checked == 0, "the audit model escalates a document it calls privileged and one it cannot decide, never releases a document a person marked, and every answer is logged with the model; with the guard off it is never asked"))
+    let mut dead = s.clone();
+    dead.audit.url = "http://127.0.0.1:9".into();
+    let dead_refused = ingest::run(&dir, &opts_with(tmp, dead, None)).err().map(|e| e.to_string().contains("does not answer")).unwrap_or(false);
+    Ok(check("privilege.audit", escalated && mark_kept && dead_refused, logged && r_off.audit_checked == 0, "the audit model escalates a document it calls privileged and one it cannot decide, cannot release a document a pattern holds or a person marked, and an audit server that does not answer stops the ingest before anything is written; and every answer is logged with the model; with the guard off it is never asked"))
 }
 
 fn free_port() -> Result<u16> {
@@ -779,7 +789,9 @@ fn check_launcher(tmp: &Path) -> Result<Check> {
     fs::write(&model, b"not really a model")?;
     let exe = std::env::current_exe()?;
     let port = free_port()?;
-    let missing = crate::models::launch(&dir, &tmp.join("no-such-server"), &model, port, &[], std::time::Duration::from_secs(5)).is_err();
+    let missing = crate::models::launch(&dir, &tmp.join("no-such-server"), &model, port, &[], std::time::Duration::from_secs(5)).err().map(|e| e.to_string().contains("does not exist")).unwrap_or(false);
+    let relative = crate::models::launch(&dir, Path::new("llama-server"), &model, port, &[], std::time::Duration::from_secs(5)).err().map(|e| e.to_string().contains("absolute")).unwrap_or(false);
+    let forged_name = !crate::models::alive(std::process::id(), "k.exe") && !crate::models::alive(std::process::id(), "tasks");
     let mut l = crate::models::launch_with(&dir, &exe, &["fake-model"], &model, port, &[], std::time::Duration::from_secs(60))?;
     let pid = l.pid;
     let resident = crate::models::resident(&dir).iter().any(|e| e.pid == pid);
@@ -787,14 +799,20 @@ fn check_launcher(tmp: &Path) -> Result<Check> {
     let id_ok = l.model_id.starts_with("tiny.gguf sha256 ");
     let gone = l.stop()?;
     let after = crate::models::resident(&dir).is_empty() && !crate::models::alive(pid, &exe.to_string_lossy());
-    Ok(check("models.launcher", missing && busy, resident && id_ok && gone && after, "a missing server and a busy port are refused; a launched server is listed as resident with its model's name and hash, and after stop it is confirmed gone and no longer listed"))
+    Ok(check("models.launcher", missing && busy && relative && forged_name, resident && id_ok && gone && after, "a missing server and a busy port are refused; a launched server is listed as resident with its model's name and hash, and after stop it is confirmed gone and no longer listed"))
 }
 
 fn check_privilege_sample(tmp: &Path) -> Result<Check> {
-    let dir = tmp.join("priv-corpus");
+    let dir = tmp.join("sample-corpus");
+    fs::create_dir_all(&dir)?;
+    for i in 0..24 {
+        fs::write(dir.join(format!("n{i:02}.md")), format!("# Note {i}\n\n{}\n", format!("Passage number {i} is ordinary prose written for the sampling control, long enough to index. ").repeat(4)))?;
+    }
+    ingest::run(&dir, &opts_with(tmp, crate::settings::Settings::defaults(), None))?;
     let a = crate::privilege::sample(&dir, 3, 5)?;
     let b = crate::privilege::sample(&dir, 3, 5)?;
-    let deterministic = a["passages"] == b["passages"] && a["passages"].as_array().map(|x| !x.is_empty()).unwrap_or(false);
+    let other = crate::privilege::sample(&dir, 3, 6)?;
+    let deterministic = a["passages"] == b["passages"] && a["passages"] != other["passages"] && a["passages"].as_array().map(|x| x.len() == 3).unwrap_or(false);
     let n = a["passages"].as_array().map(|x| x.len()).unwrap_or(0);
     let out_of_range = crate::privilege::verdict(&dir, 5, &[n + 1], "selftest").is_err();
     let no_checker = crate::privilege::verdict(&dir, 5, &[1], " ").is_err();
@@ -812,10 +830,15 @@ fn check_setup_wizard(tmp: &Path) -> Result<Check> {
     let run = |script: &str| -> Result<(Result<crate::setup::Answers>, String)> {
         let mut input = std::io::Cursor::new(script.as_bytes().to_vec());
         let mut out: Vec<u8> = Vec::new();
-        let r = crate::setup::Wizard::new(&mut input, &mut out).run(&dir, false, &none, &none);
+        let r = crate::setup::Wizard::new(&mut input, &mut out).run(&dir, false, false, &none, &none);
         Ok((r, String::from_utf8_lossy(&out).to_string()))
     };
     let (keep, _) = run("k\n\n")?;
+    let only = {
+        let mut input = std::io::Cursor::new(format!("\n{}\n\n\n\n\n\n", "\n".repeat(7)).into_bytes());
+        let mut out: Vec<u8> = Vec::new();
+        crate::setup::Wizard::new(&mut input, &mut out).run(&dir, true, true, &none, &none).map(|a| a.kind == crate::setup::Kind::Folder && a.install_hooks.is_none()).unwrap_or(false)
+    };
     let keep_ok = keep.map(|a| a.kind == crate::setup::Kind::Folder && crate::settings::GUARDS.iter().all(|g| a.settings.guard(g.key))).unwrap_or(false);
     let full = format!("\nn\n?\nn\n{}\n\n\n\ny\n", "\n".repeat(7));
     let (a, shown) = run(&full)?;
@@ -825,7 +848,7 @@ fn check_setup_wizard(tmp: &Path) -> Result<Check> {
     let (cancel, _) = run("k\nn\n")?;
     let (bad, bad_out) = run("\ny\n\u{1b}[31m\nAda\norrery\n\n\n\n\n\n\n\n\n\n\n\n\nn\n\n")?;
     let control_refused = bad.map(|a| matches!(a.kind, crate::setup::Kind::Record { ref owner, .. } if owner == "Ada")).unwrap_or(false) && bad_out.contains("control characters");
-    Ok(check("setup.wizard", cut.is_err() && cancel.is_err() && control_refused, keep_ok && full_ok && record, "input that ends early, a cancelled write, and an answer with control characters are refused; k keeps every default, ? shows the explainer, each guard can be turned off, and a record gets its owner and project"))
+    Ok(check("setup.wizard", cut.is_err() && cancel.is_err() && control_refused, keep_ok && full_ok && record && only, "input that ends early, a cancelled write, and an answer with control characters are refused; k keeps every default, ? shows the explainer, each guard can be turned off, and a record gets its owner and project"))
 }
 
 fn check_settings_page(tmp: &Path) -> Result<Check> {
@@ -853,10 +876,17 @@ fn check_settings_page(tmp: &Path) -> Result<Check> {
     let wrong_token = form(Some(&base), &body.replacen(&token, "00", 1)) == Err(403);
     let unsaved = !crate::settings::Settings::exists(&dir);
     let saved = form(Some(&base), &body) == Ok(200);
-    let waited = served.wait(std::time::Duration::from_secs(5));
+    let lowered = served.wait(std::time::Duration::from_secs(5)) == Some(true);
     let s = crate::settings::Settings::load(&dir)?.context("not saved")?;
-    let applied = !s.guard("quarantine_suspects") && s.guard("secrets_withhold") && s.kbkit.saved_via.contains("opened by an agent");
-    Ok(check("settings.page", no_token && foreign && no_origin && wrong_token && unsaved, get_ok && saved && waited && applied, "a wrong token, a foreign origin, and a request with no origin are refused and nothing is saved; the page shows every setting with its explanation, and Save writes the choice, records who opened it, and ends the wait"))
+    let lowering_held = lowered && !s.guard("quarantine_suspects") && s.kbkit.saved_via.contains("awaiting approval") && matches!(crate::settings::load_trusted(&dir)?, crate::settings::Trust::Unapproved(_)) && crate::settings::approved_or_defaults(&dir).guard("quarantine_suspects");
+    let served2 = crate::settingspage::start(&dir, "settings page opened by an agent, saved by the user")?;
+    let base2 = served2.url.split("/?t=").next().unwrap_or("").to_string();
+    let token2 = served2.url.split("?t=").nth(1).unwrap_or("").to_string();
+    let every: String = crate::settings::GUARDS.iter().map(|g| format!("&g_{}=on", g.key)).collect();
+    let protective = ureq::post(&format!("{base2}/save")).set("Content-Type", "application/x-www-form-urlencoded").set("Origin", &base2).send_string(&format!("t={token2}{every}")).map(|r| r.status() == 200).unwrap_or(false);
+    let not_lowered = served2.wait(std::time::Duration::from_secs(5)) == Some(false);
+    let approved = matches!(crate::settings::load_trusted(&dir)?, crate::settings::Trust::Approved(_)) && crate::settings::approved_or_defaults(&dir).guard("quarantine_suspects");
+    Ok(check("settings.page", no_token && foreign && no_origin && wrong_token && unsaved && lowering_held, get_ok && saved && protective && not_lowered && approved, "a wrong token, a foreign origin, and a request with no origin are refused and nothing is saved; a save that lowers protection is written but not in effect until a person approves it at a terminal; a save that keeps every guard on takes effect at once"))
 }
 
 fn run_in(tmp: &Path) -> Result<Vec<Check>> {

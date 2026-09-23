@@ -44,7 +44,7 @@ pub const GUARDS: [Guard; 8] = [
     Guard {
         key: "privilege_audit",
         label: "Ask a second, separate model about every document",
-        explain: "A small classifier model, different from the embedder, reads each document and may add it to the review list. It can never clear anything a person marked. It runs only when a model or a server is configured below.",
+        explain: "A small classifier model, different from the embedder, reads the first 12,000 characters of each document and may add it to the review list; the pattern rules still read the whole document. It can never clear anything. It runs only when a model or a server is configured.",
         frees: "the audit model's memory: when off, the model is never launched",
     },
     Guard {
@@ -74,6 +74,7 @@ pub const ALWAYS_ON: [&str; 3] = [
 ];
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Meta {
     #[serde(default)]
     pub version: u32,
@@ -86,6 +87,7 @@ pub struct Meta {
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Endpoints {
     #[serde(default)]
     pub embed_url: String,
@@ -96,6 +98,7 @@ pub struct Endpoints {
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Launch {
     #[serde(default)]
     pub url: String,
@@ -114,6 +117,10 @@ pub struct Ruling {
     pub match_sha256: String,
     pub on: String,
     pub by: String,
+    #[serde(default)]
+    pub docs: Vec<String>,
+    #[serde(default)]
+    pub all_future: bool,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -125,6 +132,7 @@ pub struct Rulings {
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Settings {
     #[serde(default)]
     pub kbkit: Meta,
@@ -136,7 +144,7 @@ pub struct Settings {
     pub audit: Launch,
     #[serde(default)]
     pub embed_launch: Launch,
-    #[serde(default)]
+    #[serde(skip)]
     pub privilege: Rulings,
 }
 
@@ -182,6 +190,7 @@ impl Settings {
         for g in GUARDS {
             s.guards.entry(g.key.to_string()).or_insert(true);
         }
+        s.privilege = load_rulings(root);
         Ok(Some(s))
     }
 
@@ -200,7 +209,17 @@ impl Settings {
         self.kbkit.saved_via = via.to_string();
         let body = format!("# kbkit settings. Every guard is on unless set to false here. Change with `kb settings` or `kb setup`; a hand edit is approved at a terminal before kb acts on it.\n{}", toml::to_string_pretty(self)?);
         atomic_write(&Self::path(root), body.as_bytes())?;
+        save_rulings(root, &self.privilege)?;
         approve(root)
+    }
+
+    pub fn save_unapproved(&mut self, root: &Path, via: &str) -> Result<()> {
+        self.kbkit.version = 1;
+        self.kbkit.saved_on = now_utc();
+        self.kbkit.saved_by = who();
+        self.kbkit.saved_via = via.to_string();
+        let body = format!("# kbkit settings, saved without a person's approval because they lower protection. kb ignores them until `kb settings --approve` is run at a terminal.\n{}", toml::to_string_pretty(self)?);
+        atomic_write(&Self::path(root), body.as_bytes())
     }
 
     pub fn guard_hash(&self) -> String {
@@ -231,6 +250,37 @@ fn signature(root: &Path, bytes: &[u8]) -> Result<String> {
     let key = crate::machinekey::load_or_create(&key_path)?;
     let canon = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
     Ok(crate::machinekey::sign(&key, &format!("settings|{}|{}", display_path(&canon), crate::kbtypes::digest_bytes(bytes))))
+}
+
+fn rulings_path(root: &Path) -> Option<std::path::PathBuf> {
+    let dir = crate::machinekey::default_path()?.parent()?.to_path_buf();
+    let canon = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+    Some(dir.join("rulings").join(format!("{}.json", &digest_text(&display_path(&canon))[..24])))
+}
+
+pub fn load_rulings(root: &Path) -> Rulings {
+    rulings_path(root).and_then(|p| std::fs::read(p).ok()).and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+}
+
+pub fn save_rulings(root: &Path, r: &Rulings) -> Result<()> {
+    let p = rulings_path(root).context("no place for privilege rulings: set KB_MACHINE_KEY, or APPDATA on Windows, or HOME elsewhere")?;
+    if let Some(d) = p.parent() {
+        std::fs::create_dir_all(d)?;
+    }
+    crate::paths::atomic_write_like(&p, &serde_json::to_vec_pretty(r)?, crate::paths::private_perms())
+}
+
+pub fn lowers(before: &Settings, after: &Settings) -> bool {
+    let guard_off = GUARDS.iter().any(|g| before.guard(g.key) && !after.guard(g.key));
+    let changed = |a: &str, b: &str| a.trim() != b.trim() && !b.trim().is_empty();
+    let launch = |a: &Launch, b: &Launch| changed(&a.server_path, &b.server_path) || changed(&a.model_path, &b.model_path);
+    let remote = |a: &str, b: &str| changed(a, b) && !crate::netclient::is_local_url(b.trim());
+    guard_off
+        || launch(&before.audit, &after.audit)
+        || launch(&before.embed_launch, &after.embed_launch)
+        || remote(&before.endpoints.embed_url, &after.endpoints.embed_url)
+        || remote(&before.endpoints.rerank_url, &after.endpoints.rerank_url)
+        || remote(&before.audit.url, &after.audit.url)
 }
 
 pub fn approve(root: &Path) -> Result<()> {

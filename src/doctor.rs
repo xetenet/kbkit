@@ -102,6 +102,12 @@ pub fn run(root: &Root, o: &Opts) -> Result<(Vec<Line>, bool)> {
             fail = true;
         }
     }
+    if root.path(FILE_ARCHIVAL).exists() && crate::settings::Settings::exists(&root.dir) {
+        let gi = std::fs::read_to_string(root.path(".gitignore")).unwrap_or_default();
+        if !gi.lines().any(|l| l.trim() == "!kbkit.toml") {
+            line(&mut out, "record.settings-tracked", "WARN", "this record's .gitignore predates kbkit.toml, so the settings are not committed; kb init --force rewrites the rule files, .gitignore included, and keeps copies of the old ones");
+        }
+    }
     let resident = crate::models::resident(&Store::at(&root.dir).dir);
     if resident.is_empty() {
         line(&mut out, "models.resident", "OK", "no model server started by kb is running");

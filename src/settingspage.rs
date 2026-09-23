@@ -78,10 +78,10 @@ pub fn apply_form(s: &mut Settings, body: &[u8]) -> Result<()> {
 pub struct Served {
     pub url: String,
     stop: Arc<AtomicBool>,
-    saved: mpsc::Receiver<()>,
+    saved: mpsc::Receiver<bool>,
 }
 
-fn handle(stream: &mut TcpStream, bound: &SocketAddr, root: &Path, token: &str, via: &str, done: &mpsc::Sender<()>) -> std::io::Result<()> {
+fn handle(stream: &mut TcpStream, bound: &SocketAddr, root: &Path, token: &str, via: &str, done: &mpsc::Sender<bool>) -> std::io::Result<()> {
     let req = match read_request(stream) {
         Ok(r) => r,
         Err(e) => return respond_read_error(stream, &e),
@@ -97,11 +97,15 @@ fn handle(stream: &mut TcpStream, bound: &SocketAddr, root: &Path, token: &str, 
             if path_token != token {
                 return respond(stream, "403 Forbidden", html, b"this link has expired; run kb settings again");
             }
-            let s = Settings::load_or_defaults(root).unwrap_or_else(|_| Settings::defaults());
+            let (s, unapproved) = match crate::settings::load_trusted(root) {
+                Ok(crate::settings::Trust::Approved(s)) => (s, false),
+                Ok(crate::settings::Trust::Unapproved(_)) => (Settings::defaults(), true),
+                Ok(crate::settings::Trust::Missing) => (Settings::defaults(), false),
+                Err(e) => return respond(stream, "500 Internal Server Error", html, esc(&format!("kbkit.toml cannot be read: {e}. Fix or remove it, then run kb settings again.")).as_bytes()),
+            };
             let mut body = page(root, &s, token);
-            if matches!(crate::settings::load_trusted(root), Ok(crate::settings::Trust::Unapproved(_))) {
-                let note = format!("<p><strong>These settings were not saved on this machine, or were edited by hand.</strong> Check every field, especially the program and model paths, before you save. Saving also keeps {} match(es) cleared and {} marked privileged by whoever wrote this file; clear those in a terminal with kb privilege unclear if you did not make them.</p><h2>Guards</h2>", s.privilege.cleared.len(), s.privilege.marked.len());
-                body = body.replacen("<h2>Guards</h2>", &note, 1);
+            if unapproved {
+                body = body.replacen("<h2>Guards</h2>", "<p><strong>The kbkit.toml here was not saved on this machine, or was edited by hand, so this page shows the defaults.</strong> Saving replaces it.</p><h2>Guards</h2>", 1);
             }
             respond(stream, "200 OK", html, body.as_bytes())
         }
@@ -110,17 +114,25 @@ fn handle(stream: &mut TcpStream, bound: &SocketAddr, root: &Path, token: &str, 
             if form_token != token || !origin_ok {
                 return respond(stream, "403 Forbidden", html, b"refused: this page only accepts its own form");
             }
-            let mut s = Settings::load_or_defaults(root).unwrap_or_else(|_| Settings::defaults());
+            let before = match crate::settings::load_trusted(root) {
+                Ok(crate::settings::Trust::Approved(s)) => s,
+                Ok(_) => Settings::defaults(),
+                Err(e) => return respond(stream, "500 Internal Server Error", html, esc(&format!("kbkit.toml cannot be read: {e}")).as_bytes()),
+            };
+            let mut s = before.clone();
             if let Err(e) = apply_form(&mut s, &req.body) {
-                return respond(stream, "400 Bad Request", html, e.to_string().as_bytes());
+                return respond(stream, "400 Bad Request", html, esc(&e.to_string()).as_bytes());
             }
-            match s.save(root, via) {
+            let lowered = crate::settings::lowers(&before, &s);
+            let saved = if lowered { s.save_unapproved(root, &format!("{via}; lowers protection, awaiting approval at a terminal")) } else { s.save(root, via) };
+            match saved {
                 Ok(()) => {
-                    let _ = respond(stream, "200 OK", html, format!("<!doctype html><meta charset=\"utf-8\"><title>kbkit settings saved</title><body style=\"font:15px system-ui;padding:40px\"><p>Saved. {}</p><p>You can close this tab.</p>", esc(&s.guard_line())).as_bytes());
-                    let _ = done.send(());
+                    let msg = if lowered { "Saved, but these settings lower protection, so kb keeps using the last approved settings until a person approves them at a terminal with kb settings --approve." } else { "Saved and in effect." };
+                    let _ = respond(stream, "200 OK", html, format!("<!doctype html><meta charset=\"utf-8\"><title>kbkit settings saved</title><body style=\"font:15px system-ui;padding:40px\"><p>{msg}</p><p>{}</p><p>You can close this tab.</p>", esc(&s.guard_line())).as_bytes());
+                    let _ = done.send(lowered);
                     Ok(())
                 }
-                Err(e) => respond(stream, "500 Internal Server Error", html, e.to_string().as_bytes()),
+                Err(e) => respond(stream, "500 Internal Server Error", html, esc(&e.to_string()).as_bytes()),
             }
         }
         _ => respond(stream, "404 Not Found", html, b"not here"),
@@ -142,8 +154,8 @@ pub fn start(root: &Path, via: &str) -> Result<Served> {
 }
 
 impl Served {
-    pub fn wait(&self, timeout: Duration) -> bool {
-        let saved = self.saved.recv_timeout(timeout).is_ok();
+    pub fn wait(&self, timeout: Duration) -> Option<bool> {
+        let saved = self.saved.recv_timeout(timeout).ok();
         self.stop.store(true, Ordering::SeqCst);
         saved
     }

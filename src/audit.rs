@@ -43,10 +43,14 @@ impl Auditor {
             None => Ok(None),
             Some(Source::Url(url)) => {
                 crate::netclient::require_local(&[Some(&url)], allow_remote || !s.guard("endpoint_locality")).map_err(|e| anyhow::anyhow!(e))?;
+                let up = crate::netclient::agent(5).get(&format!("{url}/health")).call().map(|r| r.status() == 200).unwrap_or(false);
+                if !up {
+                    bail!("the audit server at {url} does not answer; start it, or turn the privilege_audit guard off, before ingesting");
+                }
                 Ok(Some(Auditor { model_id: format!("server at {url}"), url, launched: None, agent }))
             }
             Some(Source::Launch { server, model, port }) => {
-                let l = launch(store_dir, &server, &model, port, &[], Duration::from_secs(300))?;
+                let l = launch(store_dir, &server, &model, port, &["-c", "8192"], Duration::from_secs(300))?;
                 Ok(Some(Auditor { url: l.url.clone(), model_id: l.model_id.clone(), launched: Some(l), agent }))
             }
         }

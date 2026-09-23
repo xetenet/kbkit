@@ -12,6 +12,7 @@ use crate::store::Store;
 pub struct Opts {
     pub k: usize,
     pub full: bool,
+    pub embed_url: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -54,7 +55,7 @@ pub fn run(root: &Path, query: &str, opts: &Opts) -> Result<Answer> {
     if opts.k == 0 {
         bail!("k must be positive");
     }
-    let server = open(root, None, None, false)?;
+    let server = open(root, opts.embed_url.clone(), None, false)?;
     let out = server.kb_search(query, opts.k as i64)?;
     let passages = out["results"]
         .as_array()

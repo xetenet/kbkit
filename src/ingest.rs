@@ -82,7 +82,14 @@ fn withhold_secrets(raw: Vec<u8>) -> (Vec<u8>, usize) {
 
 impl Report {
     pub fn clean(&self) -> bool {
-        self.files_unreadable.is_empty() && self.files_too_large.is_empty() && self.embed_failed.is_empty() && self.fatal.is_none()
+        self.files_unreadable.is_empty() && self.files_too_large.is_empty() && self.embed_failed.is_empty() && self.fatal.is_none() && self.audit_undecided == 0
+    }
+
+    pub fn add_fatal(&mut self, f: String) {
+        self.fatal = Some(match self.fatal.take() {
+            Some(prev) => format!("{prev}; {f}"),
+            None => f,
+        });
     }
 }
 
@@ -130,7 +137,8 @@ pub fn run(root: &Path, opts: &Opts) -> Result<Report> {
     if s.guard("privilege_audit") && auditor.is_none() {
         report.not_done.push("privilege audit: on, but no audit model or server is configured in kbkit.toml; run kb settings to add one".into());
     }
-    let mut suspects: BTreeMap<String, Vec<crate::privilege::Hit>> = BTreeMap::new();
+    let pkey = crate::privilege::key()?;
+    let mut suspects: BTreeMap<String, (String, Vec<crate::privilege::Hit>)> = BTreeMap::new();
     let mut audit_log: Vec<serde_json::Value> = Vec::new();
     let prior_docs = store.load_docs()?;
     let mut docs: BTreeMap<String, DocRec> = BTreeMap::new();
@@ -139,7 +147,7 @@ pub fn run(root: &Path, opts: &Opts) -> Result<Report> {
 
     for (rel, path) in candidates {
         report.files_seen += 1;
-        if rel == crate::settings::SETTINGS_FILE {
+        if Path::new(&rel).file_name().map(|n| n == crate::settings::SETTINGS_FILE).unwrap_or(false) {
             report.files_excluded += 1;
             report.excluded.push((rel.clone(), "<kbkit settings file>".into()));
             continue;
@@ -184,8 +192,8 @@ pub fn run(root: &Path, opts: &Opts) -> Result<Report> {
             report.files_empty.push(rel.clone());
             continue;
         }
-        let mut hits = if patterns_on { crate::privilege::scan(&String::from_utf8_lossy(&raw)) } else { BTreeSet::new() };
-        let already_marked = matches!(crate::privilege::judge(&hits, s), crate::privilege::Verdict::Marked);
+        let mut hits = if patterns_on { crate::privilege::scan(&String::from_utf8_lossy(&raw), &pkey) } else { BTreeSet::new() };
+        let already_marked = matches!(crate::privilege::judge(&hits, s, &hash), crate::privilege::Verdict::Marked);
         if let (Some(a), false) = (&auditor, already_marked) {
             report.audit_checked += 1;
             let answer = a.ask(&String::from_utf8_lossy(&raw));
@@ -199,18 +207,18 @@ pub fn run(root: &Path, opts: &Opts) -> Result<Report> {
             };
             if escalate {
                 report.audit_escalated += 1;
-                hits.insert(crate::privilege::audit_hit(&rel, &hash));
+                hits.insert(crate::privilege::audit_hit(&pkey, &rel, &hash));
             }
-            audit_log.push(serde_json::json!({ "path": rel, "hash": hash, "model": a.model_id, "answer": said, "escalated": escalate }));
+            audit_log.push(serde_json::json!({ "path": format!("<held {}>", &digest_text(&rel)[..16]), "hash": hash, "model": a.model_id, "answer": said, "escalated": escalate, "truncated": String::from_utf8_lossy(&raw).chars().count() > crate::audit::MAX_AUDIT_CHARS }));
         }
-        match crate::privilege::judge(&hits, s) {
+        match crate::privilege::judge(&hits, s, &hash) {
             crate::privilege::Verdict::Marked if !include_privileged => {
                 report.files_marked_privileged += 1;
                 report.files_privileged.push(format!("<privileged {}>", &digest_text(&rel)[..16]));
                 continue;
             }
             crate::privilege::Verdict::Suspect(open) => {
-                suspects.insert(rel.clone(), open);
+                suspects.insert(rel.clone(), (hash.clone(), open));
                 if quarantine {
                     report.files_quarantined.push(rel.clone());
                     continue;
@@ -243,27 +251,35 @@ pub fn run(root: &Path, opts: &Opts) -> Result<Report> {
     if let Some(a) = auditor {
         match a.finish() {
             Ok(m) => report.audit_note = Some(m),
-            Err(e) => report.fatal = Some(e.to_string()),
+            Err(e) => report.add_fatal(e.to_string()),
         }
+    }
+    if report.audit_undecided > 0 {
+        report.not_done.push(format!("privilege audit: {} document(s) got no usable answer from the audit model and are held on the review list; check the audit server", report.audit_undecided));
     }
     let review = crate::privilege::build_review(&suspects);
     report.review_groups = review.groups.len();
-    crate::privilege::save_review(&store, &review)?;
     let mut embed_url = opts.embed_url.clone();
     let mut embed_launched: Option<crate::models::Launched> = None;
     if embed_url.is_none() && !s.embed_launch.server_path.trim().is_empty() && !s.embed_launch.model_path.trim().is_empty() {
         let port = if s.embed_launch.port == 0 { 8094 } else { s.embed_launch.port };
-        let l = crate::models::launch(&store.dir, Path::new(s.embed_launch.server_path.trim()), Path::new(s.embed_launch.model_path.trim()), port, &["--embedding"], std::time::Duration::from_secs(300))?;
-        embed_url = Some(l.url.clone());
-        embed_launched = Some(l);
+        match crate::models::launch(&store.dir, Path::new(s.embed_launch.server_path.trim()), Path::new(s.embed_launch.model_path.trim()), port, &["--embedding"], std::time::Duration::from_secs(300)) {
+            Ok(l) => {
+                embed_url = Some(l.url.clone());
+                embed_launched = Some(l);
+            }
+            Err(e) => report.add_fatal(format!("embedding model launch: {e}")),
+        }
     }
+    let launched_embedder = embed_launched.is_some();
 
     let mut bm = Bm25::default();
     for (cid, c) in &chunks {
         bm.add(cid, &c.text);
     }
 
-    let config = Config::new(embed_url.as_deref(), embed_url.as_ref().map(|_| opts.embed_model.as_str()), &opts.query_instruct, opts.rerank_url.as_deref());
+    let recorded_url = if launched_embedder { None } else { embed_url.as_deref() };
+    let config = Config::new(recorded_url, embed_url.as_ref().map(|_| opts.embed_model.as_str()), &opts.query_instruct, opts.rerank_url.as_deref());
     let mut vindex: Option<VectorIndex> = None;
     match &embed_url {
         None => {
@@ -276,7 +292,7 @@ pub fn run(root: &Path, opts: &Opts) -> Result<Report> {
             let mut embedder = Embedder::new(url, &opts.embed_model, &opts.query_instruct);
             embedder.retry_base_secs = opts.retry_base_secs;
             match embedder.probe() {
-                Err(e) => report.fatal = Some(format!("dense arm: {e}; nothing was embedded and the dense index was left as it was; the lexical index, chunks, and document records were rewritten")),
+                Err(e) => report.add_fatal(format!("dense arm: {e}; nothing was embedded and the dense index was left as it was; the lexical index, chunks, and document records were rewritten")),
                 Ok(dim) => {
                     report.embed_dim = Some(dim);
                     let cfg_hash = config.embed_config_hash();
@@ -327,7 +343,7 @@ pub fn run(root: &Path, opts: &Opts) -> Result<Report> {
                     }
                     if let Some(f) = fatal {
                         let left = texts.len() - vectors.iter().filter(|v| v.is_some()).count();
-                        report.fatal = Some(format!("dense arm: {f}; {left} chunk(s) not embedded this run"));
+                        report.add_fatal(format!("dense arm: {f}; {left} chunk(s) not embedded this run"));
                     }
                     vindex = Some(vi);
                 }
@@ -337,8 +353,13 @@ pub fn run(root: &Path, opts: &Opts) -> Result<Report> {
 
     if let Some(mut l) = embed_launched.take() {
         let pid = l.pid;
-        report.embed_launch_note = Some(if l.stop()? { format!("embedding model process {pid} started for this run, stopped, and confirmed gone") } else { format!("embedding model process {pid} did not stop; run kb models stop") });
+        match l.stop() {
+            Ok(true) => report.embed_launch_note = Some(format!("embedding model process {pid} started for this run, stopped, and confirmed gone; search and serve start it again when they need it")),
+            Ok(false) => report.add_fatal(format!("embedding model process {pid} did not stop; run kb models stop")),
+            Err(e) => report.add_fatal(format!("embedding model process {pid}: {e}")),
+        }
     }
+    crate::privilege::save_review(&store, &review)?;
     bm.save(&store.bm25_path())?;
     if let Some(vi) = &vindex {
         vi.save(&store.vindex_dir())?;
@@ -371,7 +392,7 @@ pub fn run(root: &Path, opts: &Opts) -> Result<Report> {
         log.append("ingest", &serde_json::json!({ "path": p, "privileged": true, "skipped": true }), &cfg_hash)?;
     }
     for q in &report.files_quarantined {
-        log.append("ingest", &serde_json::json!({ "path": q, "quarantined": true, "rules": suspects.get(q).map(|h| h.iter().map(|x| x.rule.clone()).collect::<Vec<_>>()).unwrap_or_default() }), &cfg_hash)?;
+        log.append("ingest", &serde_json::json!({ "path": format!("<held {}>", &digest_text(q)[..16]), "quarantined": true, "rules": suspects.get(q).map(|(_, h)| h.iter().map(|x| x.rule.clone()).collect::<Vec<_>>()).unwrap_or_default() }), &cfg_hash)?;
     }
     for a in &audit_log {
         log.append("audit", a, &cfg_hash)?;
