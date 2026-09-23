@@ -23,9 +23,10 @@ def binaries():
     if not os.path.exists(mac_path):
         sys.exit(f"{mac_path} is missing: copy it back from the Mac after release-macos.sh")
     mac = open(mac_path, "rb").read()
-    return [
+    glibc = glibc_floor(lin)
+    return glibc, [
         ("win_amd64", win, ".exe"),
-        (f"manylinux_{glibc_floor(lin)}_x86_64", lin, ""),
+        (f"manylinux_{glibc}_x86_64", lin, ""),
         ("macosx_11_0_arm64", mac, ""),
     ]
 
@@ -33,8 +34,11 @@ def record_line(path, data):
     digest = base64.urlsafe_b64encode(hashlib.sha256(data).digest()).rstrip(b"=").decode()
     return f"{path},sha256={digest},{len(data)}"
 
+
 summary = "A project record and its controls for AI coding sessions, with a local search index and read-only MCP tools, in one binary."
-long = f"""# xete-kbkit
+
+def long_description(glibc):
+    return f"""# xete-kbkit
 
 `kb`, the kbkit binary, packaged for pip and uv.
 
@@ -45,10 +49,12 @@ uv tool install xete-kbkit
 
 kbkit lays down a project record for AI coding sessions, installs its controls, and proves each one by driving it to fail and to pass before it reports success. It also indexes a folder for local search and serves read-only tools over MCP and HTTP.
 
+Wheels: Windows x86-64, macOS 11 or later on Apple silicon, and Linux x86-64 with glibc {glibc} or later (Ubuntu 24.04, Debian 13, Fedora 40, and newer).
+
 Source, documentation, and the signed macOS installer: https://github.com/xetenet/kbkit. Each wheel carries the same binary as release v{version}; the macOS one is signed with the XETENET LLC Developer ID. MIT licensed.
 """
 
-def build(tag, binary, ext):
+def build(tag, binary, ext, long):
     fname = f"{name}-{version}-py3-none-{tag}.whl"
     info = f"{name}-{version}.dist-info"
     data = f"{name}-{version}.data/scripts"
@@ -72,6 +78,8 @@ def build(tag, binary, ext):
     open(path, "wb").write(buf.getvalue())
     return fname, hashlib.sha256(buf.getvalue()).hexdigest()
 
-for tag, binary, ext in binaries():
-    fname, digest = build(tag, binary, ext)
+glibc, wheels = binaries()
+long = long_description(glibc.replace("_", "."))
+for tag, binary, ext in wheels:
+    fname, digest = build(tag, binary, ext, long)
     print(f"{digest}  {fname}")

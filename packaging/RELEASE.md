@@ -49,7 +49,7 @@ To change the window picture, edit `packaging/dmg/make_background.swift` and run
 
 ## Notes
 
-- The Linux binary is linked against the glibc of the WSL Ubuntu that built it; it runs on distributions with that glibc or newer. A static musl build is a possible later target.
+- The Linux binary is linked against the glibc of the WSL Ubuntu that built it; it runs on distributions with that glibc or newer. A static musl build is the planned fix, so the Linux wheel can carry an older manylinux tag.
 - `downloads.py` refuses to write a page while the Windows or Linux artifact is missing unless `ALLOW_PARTIAL=1` is set.
 - Uninstall on macOS: `sudo rm -r /opt/kbkit /etc/paths.d/kbkit`, then `sudo pkgutil --forget com.xetenet.kbkit`.
 - The Linux tarball records its files as owned by root with fixed modes and a zero timestamp, so nothing about the build machine's accounts travels with it.

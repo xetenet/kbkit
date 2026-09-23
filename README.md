@@ -27,7 +27,7 @@ With uv, one line runs the setup on any of the three platforms:
 uvx xete-kbkit setup
 ```
 
-`uv tool install xete-kbkit` installs `kb` for good. The PyPI package is named `xete-kbkit` because `kbkit` there is an unrelated project; it carries the same binaries as the release, the macOS one signed with the XETENET LLC Developer ID. `uvx xete-mcp --kbkit` hands off to the same setup for people who already use the xete MCP server.
+`uv tool install xete-kbkit` installs `kb` for good. The wheels cover Windows x86-64, macOS 11 or later on Apple silicon, and Linux x86-64 with glibc 2.39 or later (Ubuntu 24.04, Debian 13, Fedora 40, and newer); on an older Linux, build from source. The PyPI package is named `xete-kbkit` because `kbkit` there is an unrelated project; it carries the same binaries as the release, the macOS one signed with the XETENET LLC Developer ID. `uvx xete-mcp --kbkit` hands off to the same setup for people who already use the xete MCP server.
 
 Without uv, the binaries, with SHA-256 for each, are attached to each release at https://github.com/xetenet/kbkit/releases, with `SHA256SUMS` beside them; the macOS dmg opens to a signed, notarized installer. Build from source with the pinned toolchain:
 
