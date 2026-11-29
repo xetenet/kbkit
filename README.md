@@ -1,5 +1,54 @@
 # kbkit
 
+[![ci](https://github.com/xetenet/kbkit/actions/workflows/ci.yml/badge.svg)](https://github.com/xetenet/kbkit/actions/workflows/ci.yml)
+
+- `kb` is one Rust binary that keeps a project's record as four state files in a git repository and checks them: references and dates, key-shaped strings, and a manifest of SHA-256 hashes for the rule documents.
+- It indexes a folder of text into `.kb/` (BM25, literal match, and optional embeddings, fused by reciprocal rank), logs every ingest in an append-only hash chain with a Merkle root, and prints verbatim passages with their source.
+- It serves six read-only tools over MCP on stdio and plain HTTP on loopback; `kb selftest` drives the controls to fail and to pass in a throwaway record.
+
+Quick start, with [uv](https://docs.astral.sh/uv/) on Windows, macOS or Linux:
+
+```
+uvx xete-kbkit setup
+```
+
+Other ways to install are under [Install](#install).
+
+```
+ RECORD  (git repository)                       FOLDER TO INDEX  (--root)
+ STATE_BY_PROJECT.md  STATE_BY_TOPIC.md          any text or Markdown files,
+ STATE_INDEX.md       STATE_LINEAGE.md           filtered by .kbignore rules
+ ATTENTION.md  MANIFEST.json  *_PROTOCOL.md
+        |                                                |
+        | kb lint, kb verify,                            | kb ingest
+        | git hooks, harness hooks                       | ignore -> reader -> chunk
+        v                                                v
+ +-------------------------+     +------------------------------------------+
+ | secrets scan            |     | .kb/                                     |
+ | reference + date lint   |     |   chunks.json  docs.json  config.json    |
+ | manifest hash check     |     |   bm25.json    vindex/    floor.json     |
+ +-------------------------+     |   ingest-report.json                     |
+                                 |   log.jsonl   append-only, Merkle root   |
+                                 +--------------------+---------------------+
+                                                      |
+                              BM25 + literal + dense (optional) -> RRF -> floor
+                                                      |
+              +---------------------------+-----------+---------------+
+              | kb search                 | kb serve --stdio          | kb serve --http
+              | verbatim passages         | MCP, JSON-RPC             | loopback by default
+              +---------------------------+---------------------------+
+          six read-only tools: kb_search kb_sources kb_coverage kb_fields kb_get kb_timeline
+```
+
+| Measured 2026-11-28 | Result |
+|---|---|
+| Release binary (`cargo build --release --locked`) | 5,784,928 bytes |
+| Process start, `kb --version`, median of 20 | 3.9 to 5.6 ms |
+| `kb search`, median of 20, lexical and literal arms | 23.2 to 23.7 ms |
+| `kb search`, median of 20, hybrid with a fake embedding endpoint | 36.0 to 37.0 ms |
+
+Corpus `kbkit-self-corpus`: this repository's source and docs at commit `efcd1c6`, 84 files, 828,478 bytes, 288 chunks. Machine: Apple M5 Ultra, 256 GB RAM, macOS 27.2, kbkit 0.1.6, other processes running (load average 8 to 9). The fake endpoint returns 8-dimension test vectors, so the hybrid row measures kb's own work, not retrieval quality. Commands, spread, and the full table: [docs/BENCHMARKS.md](docs/BENCHMARKS.md).
+
 A knowledge base for a solo operator working with many AI coding sessions, built so that a fact is filed once in the place it belongs, another session can find it cold, nothing drifts stale without something noticing, and every "verified" claim carries the evidence that produced it.
 
 kbkit is one binary, `kb`. It lays down the record, the rules, and the controls, and then proves each control by driving it to fail and to pass before it reports success; the few rows that are baselines with nothing to fail say `n/a` in the red column. The rules are documents; the controls are code. The code contains no comments by design. This file is where the what and the why live, module by module, in the order they were built.
